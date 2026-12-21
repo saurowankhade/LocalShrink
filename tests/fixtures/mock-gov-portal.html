@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:;" />
+    <title>Mock Government Portal — Document Upload</title>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        max-width: 760px;
+        margin: 28px auto;
+        padding: 0 16px;
+        color: #1e293b;
+        background: #f8fafc;
+      }
+      h1 { font-size: 20px; color: #0f172a; margin-bottom: 4px; }
+      .sub { color: #64748b; font-size: 13px; margin-bottom: 20px; }
+      table { width: 100%; border-collapse: collapse; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+      th, td { border: 1px solid #cbd5e1; padding: 14px 12px; text-align: left; vertical-align: top; }
+      th { background: #e2e8f0; font-size: 13px; }
+      .hint { display: block; color: #475569; font-size: 12px; margin-top: 4px; }
+      .log { margin-top: 18px; padding: 12px; background: #0f172a; color: #e2e8f0; font-family: monospace; font-size: 12px; border-radius: 6px; white-space: pre-wrap; }
+      .dynamic-wrap { margin-top: 16px; }
+    </style>
+  </head>
+  <body>
+    <h1>Citizen Document Portal (Test Fixture)</h1>
+    <p class="sub">Strict CSP enabled — simulates real government upload forms.</p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Document</th>
+          <th>Upload</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>
+            <label for="photo-input">Passport Size Photograph</label>
+            <span class="hint">JPG/JPEG format only. Size: 20 KB to 50 KB. Dimensions: 200 x 230 px.</span>
+          </td>
+          <td>
+            <input type="file" id="photo-input" name="photo" accept=".jpg,.jpeg" />
+          </td>
+        </tr>
+        <tr>
+          <td>
+            <label for="pdf-input">Identity Proof (Aadhaar / Passport)</label>
+            <span class="hint">PDF only. Maximum file size: 200 KB.</span>
+          </td>
+          <td>
+            <input type="file" id="pdf-input" name="identity" accept="application/pdf" />
+          </td>
+        </tr>
+        <tr>
+          <td>
+            <label for="nolimit-input">Optional Supporting File</label>
+            <span class="hint">Any optional attachment.</span>
+          </td>
+          <td>
+            <input type="file" id="nolimit-input" name="optional" />
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="dynamic-wrap">
+      <button type="button" id="add-dynamic">Add dynamic field (max 100 KB PDF)</button>
+      <div id="dynamic-container"></div>
+    </div>
+
+    <div class="log" id="event-log">Change events:</div>
+
+    <script>
+      window.__changeEvents = [];
+      const logEl = document.getElementById('event-log');
+      function record(e) {
+        const inp = e.target;
+        if (inp && inp.type === 'file') {
+          const files = Array.from(inp.files || []).map(f => ({
+            name: f.name,
+            type: f.type,
+            size: f.size,
+          }));
+          window.__changeEvents.push({ id: inp.id, files });
+          logEl.textContent = 'Change events:\n' + JSON.stringify(window.__changeEvents, null, 2);
+        }
+      }
+      document.addEventListener('change', record);
+
+      document.getElementById('add-dynamic').addEventListener('click', () => {
+        const c = document.getElementById('dynamic-container');
+        if (document.getElementById('dyn-pdf')) return;
+        const wrap = document.createElement('div');
+        wrap.innerHTML =
+          '<label for="dyn-pdf">Address Proof</label> ' +
+          '<small>PDF only, up to 100 KB</small> ' +
+          '<input type="file" id="dyn-pdf" accept=".pdf" />';
+        c.appendChild(wrap);
+      });
+    </script>
+  </body>
+</html>

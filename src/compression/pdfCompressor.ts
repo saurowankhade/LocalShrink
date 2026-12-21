@@ -1,0 +1,619 @@
+import { PDFArray, PDFDocument, PDFName, PDFNumber, PDFRawStream, type PDFDict, type PDFRef } from 'pdf-lib';
+import type { CompressionJobMeta, CompressionOptions, CompressionResult } from '../shared/types';
+import { safeTargetBytes } from '../shared/evaluator';
+import { replaceFileExtension } from '../shared/format';
+
+type AnyCanvas = OffscreenCanvas | HTMLCanvasElement;
+
+function createCanvas(width: number, height: number, preferDom = false): AnyCanvas {
+  const w = Math.max(1, Math.round(width));
+  const h = Math.max(1, Math.round(height));
+  if (preferDom && typeof document !== 'undefined') {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+  if (typeof OffscreenCanvas !== 'undefined') {
+    return new OffscreenCanvas(w, h);
+  }
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  return c;
+}
+
+function get2dContext(canvas: AnyCanvas): CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D {
+  const ctx = canvas.getContext('2d') as
+    | CanvasRenderingContext2D
+    | OffscreenCanvasRenderingContext2D
+    | null;
+  if (!ctx) throw new Error('Could not acquire 2D canvas context.');
+  return ctx;
+}
+
+async function canvasToJpeg(canvas: AnyCanvas, quality: number): Promise<Uint8Array> {
+  if (typeof OffscreenCanvas !== 'undefined' && canvas instanceof OffscreenCanvas) {
+    const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality });
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  const htmlCanvas = canvas as HTMLCanvasElement;
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    htmlCanvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('Canvas JPEG encoding failed'))),
+      'image/jpeg',
+      quality,
+    );
+  });
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+function getSingleFilterName(dict: PDFDict): PDFName | null {
+  const filter = dict.lookup(PDFName.of('Filter'));
+  if (filter instanceof PDFName) return filter;
+  if (filter instanceof PDFArray && filter.size() === 1) {
+    const first = filter.lookup(0);
+    if (first instanceof PDFName) return first;
+  }
+  return null;
+}
+
+function isSimpleDctImage(dict: PDFDict): boolean {
+  const subtype = dict.lookup(PDFName.of('Subtype'));
+  if (subtype !== PDFName.of('Image')) return false;
+
+  // Skip images with transparency masks, custom decode arrays, or decode params
+  if (dict.get(PDFName.of('SMask')) || dict.get(PDFName.of('Mask'))) return false;
+  if (dict.get(PDFName.of('Decode')) || dict.get(PDFName.of('DecodeParms'))) return false;
+
+  if (getSingleFilterName(dict) !== PDFName.of('DCTDecode')) return false;
+
+  // Only recompress DeviceRGB / DeviceGray safely (skip DeviceCMYK / Indexed to avoid color shifts)
+  const cs = dict.lookup(PDFName.of('ColorSpace'));
+  if (cs !== PDFName.of('DeviceRGB') && cs !== PDFName.of('DeviceGray')) return false;
+
+  return true;
+}
+
+function isSimpleFlateImage(dict: PDFDict): { channels: 1 | 3; width: number; height: number } | null {
+  if (dict.lookup(PDFName.of('Subtype')) !== PDFName.of('Image')) return null;
+  if (dict.get(PDFName.of('SMask')) || dict.get(PDFName.of('Mask'))) return null;
+  if (dict.get(PDFName.of('Decode')) || dict.get(PDFName.of('DecodeParms'))) return null;
+  if (getSingleFilterName(dict) !== PDFName.of('FlateDecode')) return null;
+
+  const bpc = dict.lookup(PDFName.of('BitsPerComponent'));
+  if (!(bpc instanceof PDFNumber) || bpc.asNumber() !== 8) return null;
+
+  const cs = dict.lookup(PDFName.of('ColorSpace'));
+  const channels = cs === PDFName.of('DeviceRGB') ? 3 : cs === PDFName.of('DeviceGray') ? 1 : 0;
+  if (channels === 0) return null;
+
+  const wObj = dict.lookup(PDFName.of('Width'));
+  const hObj = dict.lookup(PDFName.of('Height'));
+  if (!(wObj instanceof PDFNumber) || !(hObj instanceof PDFNumber)) return null;
+  const width = wObj.asNumber();
+  const height = hObj.asNumber();
+  if (width < 32 || height < 32 || width > 12000 || height > 12000) return null;
+  return { channels, width, height };
+}
+
+interface EmbeddedImageCandidate {
+  ref: PDFRef;
+  kind: 'dct' | 'flate';
+  originalBytes: Uint8Array;
+  originalWidth: number;
+  originalHeight: number;
+  channels?: 1 | 3;
+}
+
+async function inflateZlib(bytes: Uint8Array): Promise<Uint8Array | null> {
+  if (typeof DecompressionStream === 'undefined') return null;
+  try {
+    const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+async function decodeCandidateToCanvas(
+  c: EmbeddedImageCandidate,
+  maxDim: number,
+): Promise<{ canvas: AnyCanvas; width: number; height: number } | null> {
+  if (c.kind === 'dct') {
+    let bitmap: ImageBitmap | undefined;
+    try {
+      bitmap = await createImageBitmap(new Blob([c.originalBytes as BlobPart], { type: 'image/jpeg' }));
+      let width = bitmap.width;
+      let height = bitmap.height;
+      const longest = Math.max(width, height);
+      if (longest > maxDim) {
+        const scale = maxDim / longest;
+        width = Math.max(1, Math.round(width * scale));
+        height = Math.max(1, Math.round(height * scale));
+      }
+      const canvas = createCanvas(width, height);
+      const ctx = get2dContext(canvas);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      return { canvas, width, height };
+    } catch {
+      return null;
+    } finally {
+      bitmap?.close();
+    }
+  }
+
+  // FlateDecode raw RGB/Gray pixels
+  const raw = await inflateZlib(c.originalBytes);
+  if (!raw || !c.channels) return null;
+  const pixelCount = c.originalWidth * c.originalHeight;
+  if (raw.length < pixelCount * c.channels) return null;
+
+  const rgba = new Uint8ClampedArray(pixelCount * 4);
+  if (c.channels === 3) {
+    for (let i = 0, s = 0; i < pixelCount; i++, s += 3) {
+      rgba[i * 4] = raw[s];
+      rgba[i * 4 + 1] = raw[s + 1];
+      rgba[i * 4 + 2] = raw[s + 2];
+      rgba[i * 4 + 3] = 255;
+    }
+  } else {
+    for (let i = 0; i < pixelCount; i++) {
+      const g = raw[i];
+      rgba[i * 4] = g;
+      rgba[i * 4 + 1] = g;
+      rgba[i * 4 + 2] = g;
+      rgba[i * 4 + 3] = 255;
+    }
+  }
+
+  const srcCanvas = createCanvas(c.originalWidth, c.originalHeight);
+  const srcCtx = get2dContext(srcCanvas);
+  srcCtx.putImageData(new ImageData(rgba, c.originalWidth, c.originalHeight), 0, 0);
+
+  let width = c.originalWidth;
+  let height = c.originalHeight;
+  const longest = Math.max(width, height);
+  if (longest > maxDim) {
+    const scale = maxDim / longest;
+    width = Math.max(1, Math.round(width * scale));
+    height = Math.max(1, Math.round(height * scale));
+    const dstCanvas = createCanvas(width, height);
+    const dstCtx = get2dContext(dstCanvas);
+    dstCtx.imageSmoothingEnabled = true;
+    if ('imageSmoothingQuality' in dstCtx) dstCtx.imageSmoothingQuality = 'high';
+    dstCtx.drawImage(srcCanvas as CanvasImageSource, 0, 0, width, height);
+    return { canvas: dstCanvas, width, height };
+  }
+  return { canvas: srcCanvas, width, height };
+}
+
+async function recompressCandidate(
+  c: EmbeddedImageCandidate,
+  maxDim: number,
+  quality: number,
+): Promise<{ bytes: Uint8Array; width: number; height: number } | null> {
+  const rendered = await decodeCandidateToCanvas(c, maxDim);
+  if (!rendered) return null;
+  const encoded = await canvasToJpeg(rendered.canvas, quality);
+  return { bytes: encoded, width: rendered.width, height: rendered.height };
+}
+
+async function tier1OptimizePdf(
+  inputBytes: Uint8Array,
+  ceiling: number | undefined,
+  onProgress?: (stage: string, percent: number) => void,
+): Promise<{ bytes: Uint8Array; imagesRecompressed: number; strategy: string }> {
+  onProgress?.('Inspecting PDF structure…', 15);
+  const pdfDoc = await PDFDocument.load(inputBytes, {
+    ignoreEncryption: false,
+    updateMetadata: false,
+  });
+
+  // Drop bulky XMP metadata stream if present (preserves visible document & text)
+  pdfDoc.catalog.delete(PDFName.of('Metadata'));
+
+  // Stage 0: fast object-stream resave
+  const stage0Bytes = await pdfDoc.save({ useObjectStreams: true, addDefaultPage: false });
+  if (ceiling !== undefined && stage0Bytes.length <= ceiling) {
+    return {
+      bytes: stage0Bytes,
+      imagesRecompressed: 0,
+      strategy: 'pdf-object-streams',
+    };
+  }
+
+  // Gather eligible DCT (JPEG) & Flate (unmasked RGB/Gray) image XObjects
+  const candidates: EmbeddedImageCandidate[] = [];
+  for (const [ref, obj] of pdfDoc.context.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFRawStream)) continue;
+    const raw = obj.contents;
+    if (raw.length < 4096) continue; // Ignore tiny icons/artifacts
+
+    if (isSimpleDctImage(obj.dict)) {
+      const wObj = obj.dict.lookup(PDFName.of('Width'));
+      const hObj = obj.dict.lookup(PDFName.of('Height'));
+      candidates.push({
+        ref,
+        kind: 'dct',
+        originalBytes: new Uint8Array(raw),
+        originalWidth: wObj instanceof PDFNumber ? wObj.asNumber() : 0,
+        originalHeight: hObj instanceof PDFNumber ? hObj.asNumber() : 0,
+      });
+    } else {
+      const flateInfo = isSimpleFlateImage(obj.dict);
+      if (flateInfo) {
+        candidates.push({
+          ref,
+          kind: 'flate',
+          originalBytes: new Uint8Array(raw),
+          originalWidth: flateInfo.width,
+          originalHeight: flateInfo.height,
+          channels: flateInfo.channels,
+        });
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return {
+      bytes: stage0Bytes.length < inputBytes.length ? stage0Bytes : inputBytes,
+      imagesRecompressed: 0,
+      strategy: 'pdf-object-streams',
+    };
+  }
+
+  const ladder = [
+    { maxDim: 2200, quality: 0.78 },
+    { maxDim: 1650, quality: 0.65 },
+    { maxDim: 1240, quality: 0.52 },
+    { maxDim: 960, quality: 0.4 },
+    { maxDim: 760, quality: 0.34 },
+    { maxDim: 600, quality: 0.28 },
+  ];
+
+  // Track best bytes per image so we only ever replace with strictly smaller output
+  const bestByRef = new Map<PDFRef, { bytes: Uint8Array; width: number; height: number }>();
+  let bestDocBytes = stage0Bytes;
+  let lastReplacedCount = 0;
+
+  for (let stepIdx = 0; stepIdx < ladder.length; stepIdx++) {
+    const step = ladder[stepIdx];
+    onProgress?.(
+      `Recompressing ${candidates.length} embedded image${candidates.length === 1 ? '' : 's'}…`,
+      22 + stepIdx * 12,
+    );
+
+    let replacedThisStep = 0;
+    for (const c of candidates) {
+      const encoded = await recompressCandidate(c, step.maxDim, step.quality);
+      if (!encoded) continue;
+      const currentLen = bestByRef.get(c.ref)?.bytes.length ?? c.originalBytes.length;
+      if (encoded.bytes.length < currentLen * 0.96) {
+        bestByRef.set(c.ref, encoded);
+        const rawStream = pdfDoc.context.lookup(c.ref);
+        if (rawStream instanceof PDFRawStream) {
+          const newDict = rawStream.dict.clone(pdfDoc.context);
+          newDict.set(PDFName.of('Width'), PDFNumber.of(encoded.width));
+          newDict.set(PDFName.of('Height'), PDFNumber.of(encoded.height));
+          newDict.set(PDFName.of('Length'), PDFNumber.of(encoded.bytes.length));
+          newDict.set(PDFName.of('BitsPerComponent'), PDFNumber.of(8));
+          newDict.set(PDFName.of('ColorSpace'), PDFName.of('DeviceRGB'));
+          newDict.set(PDFName.of('Filter'), PDFName.of('DCTDecode'));
+          pdfDoc.context.assign(c.ref, PDFRawStream.of(newDict, encoded.bytes));
+          replacedThisStep++;
+        }
+      }
+    }
+
+    if (replacedThisStep > 0) {
+      const saved = await pdfDoc.save({ useObjectStreams: true, addDefaultPage: false });
+      lastReplacedCount = bestByRef.size;
+      if (saved.length < bestDocBytes.length) {
+        bestDocBytes = saved;
+      }
+      if (ceiling !== undefined && bestDocBytes.length <= ceiling) {
+        return {
+          bytes: bestDocBytes,
+          imagesRecompressed: lastReplacedCount,
+          strategy: `pdf-tier1-images(${lastReplacedCount}, q${Math.round(step.quality * 100)})`,
+        };
+      }
+    }
+  }
+
+  return {
+    bytes: bestDocBytes,
+    imagesRecompressed: lastReplacedCount,
+    strategy:
+      lastReplacedCount > 0 ? `pdf-tier1-images(${lastReplacedCount})` : 'pdf-object-streams',
+  };
+}
+
+let pdfjsReady = false;
+async function loadPdfJs(workerSrc?: string) {
+  const pdfjs = await import('pdfjs-dist');
+  if (!pdfjsReady) {
+    if (workerSrc) {
+      pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
+    } else if (typeof chrome !== 'undefined' && chrome.runtime?.getURL) {
+      pdfjs.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('assets/pdf.worker.mjs');
+    }
+    pdfjsReady = true;
+  }
+  return pdfjs;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function renderPdfAt(
+  pdf: { numPages: number; getPage: (n: number) => Promise<any> },
+  scale: number,
+  quality: number,
+  ceiling: number | undefined,
+  onPageProgress?: (pageIdx: number, total: number) => void,
+): Promise<{ bytes: Uint8Array | null; abortedEarly: boolean }> {
+  const outDoc = await PDFDocument.create();
+  let runningImageBytes = 0;
+
+  for (let p = 1; p <= pdf.numPages; p++) {
+    onPageProgress?.(p, pdf.numPages);
+    const page = await pdf.getPage(p);
+    const baseVp = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale });
+
+    // Use a real DOM <canvas> when available so pdf.js v4 never stalls on OffscreenCanvas quirks
+    const canvas = createCanvas(vp.width, vp.height, true);
+    const ctx = get2dContext(canvas);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    await withTimeout(
+      page.render({ canvasContext: ctx as any, viewport: vp }).promise,
+      12_000,
+      `PDF page ${p} render`,
+    );
+    const jpeg = await canvasToJpeg(canvas, quality);
+    page.cleanup();
+
+    runningImageBytes += jpeg.length;
+    if (ceiling !== undefined && runningImageBytes > ceiling * 1.15) {
+      return { bytes: null, abortedEarly: true };
+    }
+
+    const embedded = await outDoc.embedJpg(jpeg);
+    const outPage = outDoc.addPage([baseVp.width, baseVp.height]);
+    outPage.drawImage(embedded, {
+      x: 0,
+      y: 0,
+      width: baseVp.width,
+      height: baseVp.height,
+    });
+  }
+
+  const saved = await outDoc.save({ useObjectStreams: true, addDefaultPage: false });
+  return { bytes: saved, abortedEarly: false };
+}
+
+async function tier2RasterizePdf(
+  inputBytes: Uint8Array,
+  ceiling: number | undefined,
+  workerSrc?: string,
+  onProgress?: (stage: string, percent: number) => void,
+): Promise<{ bytes: Uint8Array; strategy: string; pages: number }> {
+  const pdfjs = await loadPdfJs(workerSrc);
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(inputBytes),
+    isEvalSupported: false,
+    useSystemFonts: false,
+    disableFontFace: true,
+    isOffscreenCanvasSupported: false,
+    verbosity: 0,
+  });
+
+  const pdf = await task.promise;
+  try {
+    const pages = pdf.numPages;
+    if (pages > 100) {
+      throw new Error(`PDF has ${pages} pages (rasterize limit is 100 pages).`);
+    }
+
+    // Choose readable ladder ordered highest → lowest quality.
+    // Skip ultra-high starting scale if per-page byte budget is very tight.
+    const budgetPerPage = ceiling ? ceiling / Math.max(1, pages) : 300 * 1024;
+    const attempts: Array<{ scale: number; quality: number }> = [
+      { scale: 1.5, quality: 0.78 },
+      { scale: 1.25, quality: 0.68 },
+      { scale: 1.1, quality: 0.58 },
+      { scale: 0.95, quality: 0.52 },
+      { scale: 0.85, quality: 0.45 },
+      { scale: 0.7, quality: 0.4 },
+      { scale: 0.58, quality: 0.34 },
+      { scale: 0.48, quality: 0.28 },
+    ].filter((a) => {
+      if (budgetPerPage < 18 * 1024 && a.scale > 0.95) return false;
+      if (budgetPerPage < 45 * 1024 && a.scale > 1.25) return false;
+      return true;
+    });
+
+    if (attempts.length === 0) {
+      attempts.push({ scale: 0.48, quality: 0.28 });
+    }
+
+    let bestBytes: Uint8Array | null = null;
+    let bestAttempt = attempts[attempts.length - 1];
+
+    for (let i = 0; i < attempts.length; i++) {
+      const a = attempts[i];
+      const basePct = 55 + Math.round((i / attempts.length) * 40);
+      const { bytes } = await renderPdfAt(pdf, a.scale, a.quality, ceiling, (p, total) => {
+        onProgress?.(
+          `Rasterizing PDF page ${p}/${total} (${Math.round(a.scale * 72)} dpi)…`,
+          Math.min(95, basePct + Math.round((p / total) * 4)),
+        );
+      });
+
+      if (!bytes) continue;
+      if (!bestBytes || bytes.length < bestBytes.length) {
+        bestBytes = bytes;
+        bestAttempt = a;
+      }
+      if (ceiling === undefined || bytes.length <= ceiling) {
+        bestBytes = bytes;
+        bestAttempt = a;
+        break;
+      }
+    }
+
+    if (!bestBytes) {
+      // Force one final render at lowest attempt without early abort so caller gets smallest possible output
+      const lowest = attempts[attempts.length - 1];
+      const { bytes } = await renderPdfAt(pdf, lowest.scale, lowest.quality, undefined);
+      if (!bytes) throw new Error('Rasterization produced no output.');
+      bestBytes = bytes;
+      bestAttempt = lowest;
+    }
+
+    return {
+      bytes: bestBytes,
+      pages,
+      strategy: `pdf-tier2-raster(${Math.round(bestAttempt.scale * 72)}dpi, q${Math.round(bestAttempt.quality * 100)})`,
+    };
+  } finally {
+    await pdf.destroy();
+  }
+}
+
+export async function compressPdf(
+  inputBytes: Uint8Array,
+  meta: CompressionJobMeta,
+  options: CompressionOptions,
+  workerSrc?: string,
+  onProgress?: (stage: string, percent: number) => void,
+): Promise<CompressionResult> {
+  const maxBytes = options.maxBytes;
+  const ceiling = maxBytes ? safeTargetBytes(maxBytes) : undefined;
+  const allowRasterize = options.allowRasterize !== false;
+  const outName = replaceFileExtension(meta.name, 'application/pdf');
+
+  let tier1Bytes: Uint8Array = inputBytes;
+  let tier1Strategy = 'kept-original';
+  let encryptedError = false;
+
+  try {
+    const t1 = await tier1OptimizePdf(inputBytes, ceiling, onProgress);
+    if (t1.bytes.length < tier1Bytes.length) {
+      tier1Bytes = t1.bytes;
+      tier1Strategy = t1.strategy;
+    }
+    if (ceiling === undefined || tier1Bytes.length <= ceiling) {
+      onProgress?.('Done', 100);
+      return {
+        name: outName,
+        mime: 'application/pdf',
+        originalSize: inputBytes.length,
+        compressedSize: tier1Bytes.length,
+        strategy: tier1Strategy,
+        rasterized: false,
+        metLimit: maxBytes === undefined || tier1Bytes.length <= maxBytes,
+        skipped: tier1Bytes === inputBytes,
+        bytes: tier1Bytes,
+      };
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/encrypt/i.test(msg)) {
+      encryptedError = true;
+    }
+  }
+
+  if (encryptedError) {
+    return {
+      name: meta.name,
+      mime: 'application/pdf',
+      originalSize: inputBytes.length,
+      compressedSize: inputBytes.length,
+      strategy: 'skipped-encrypted',
+      rasterized: false,
+      metLimit: false,
+      skipped: true,
+      warning: 'PDF is password-protected or encrypted; cannot compress locally without unlocking it.',
+      bytes: inputBytes,
+    };
+  }
+
+  // Tier 2: Rasterize fallback if Tier 1 couldn't hit target
+  if (allowRasterize) {
+    try {
+      const t2 = await tier2RasterizePdf(inputBytes, ceiling, workerSrc, onProgress);
+      if (t2.bytes.length < tier1Bytes.length) {
+        onProgress?.('Done', 100);
+        const met = maxBytes === undefined || t2.bytes.length <= maxBytes;
+        return {
+          name: outName,
+          mime: 'application/pdf',
+          originalSize: inputBytes.length,
+          compressedSize: t2.bytes.length,
+          strategy: t2.strategy,
+          rasterized: true,
+          metLimit: met,
+          warning: met
+            ? 'Pages were rasterized to meet the size limit (text is no longer selectable).'
+            : 'Rasterized at low resolution, but file is still above the required limit.',
+          bytes: t2.bytes,
+        };
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        name: outName,
+        mime: 'application/pdf',
+        originalSize: inputBytes.length,
+        compressedSize: tier1Bytes.length,
+        strategy: tier1Strategy,
+        rasterized: false,
+        metLimit: maxBytes === undefined || tier1Bytes.length <= maxBytes,
+        skipped: tier1Bytes === inputBytes,
+        warning: `Could not rasterize PDF (${msg}). Used best lossless result.`,
+        bytes: tier1Bytes,
+      };
+    }
+  }
+
+  onProgress?.('Done', 100);
+  const met = maxBytes === undefined || tier1Bytes.length <= maxBytes;
+  return {
+    name: outName,
+    mime: 'application/pdf',
+    originalSize: inputBytes.length,
+    compressedSize: tier1Bytes.length,
+    strategy: tier1Strategy,
+    rasterized: false,
+    metLimit: met,
+    skipped: tier1Bytes === inputBytes,
+    warning: !met
+      ? allowRasterize
+        ? 'Could not shrink PDF further without losing readability.'
+        : 'Kept text selectable; enable PDF rasterization to shrink further.'
+      : undefined,
+    bytes: tier1Bytes,
+  };
+}

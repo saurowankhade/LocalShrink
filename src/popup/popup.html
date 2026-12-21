@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="../icons/logo.svg" type="image/svg+xml" />
+    <title>LocalShrink</title>
+    <link rel="stylesheet" href="./popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand-row">
+        <img src="../icons/logo.svg" alt="LocalShrink" class="logo-mark" width="32" height="32" />
+        <div>
+          <h1>LocalShrink</h1>
+          <p class="subtitle">100% local · files never leave this device</p>
+        </div>
+      </div>
+      <label class="switch" title="Enable LocalShrink globally">
+        <input type="checkbox" id="global-toggle" checked />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <section class="site-bar" id="site-bar">
+      <div class="site-info">
+        <span class="site-label">Current site</span>
+        <strong id="site-host">—</strong>
+      </div>
+      <button id="site-toggle-btn" class="chip-btn" type="button">Active</button>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>Detected upload fields</h2>
+        <span class="badge" id="input-count">0</span>
+      </div>
+      <div id="inputs-list" class="list empty-hint">
+        Open a page with a file upload input to see auto-detected limits.
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>Quick local compress</h2>
+      </div>
+      <div class="quick-box">
+        <input type="file" id="manual-file" accept=".pdf,.jpg,.jpeg,.png,.webp" hidden />
+        <label for="manual-file" class="drop-btn" id="manual-label">
+          Choose PDF or image
+        </label>
+        <div class="quick-controls">
+          <label class="inline-field">
+            Target max (KB)
+            <input type="number" id="manual-target-kb" value="200" min="5" max="51200" />
+          </label>
+          <button type="button" id="manual-run-btn" class="primary-btn" disabled>
+            Compress &amp; save
+          </button>
+        </div>
+        <div id="manual-status" class="status-line"></div>
+      </div>
+    </section>
+
+    <section class="section option-row">
+      <label class="checkbox-label">
+        <input type="checkbox" id="rasterize-toggle" checked />
+        <span>Allow PDF rasterize fallback when needed</span>
+      </label>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>Saved site rules</h2>
+        <span class="badge" id="rules-count">0</span>
+      </div>
+      <div id="rules-list" class="list empty-hint">No custom rules saved yet.</div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>Recent compressions</h2>
+        <button id="clear-history" class="link-btn" type="button">Clear</button>
+      </div>
+      <div id="history-list" class="list empty-hint">No files compressed yet.</div>
+    </section>
+
+    <script type="module" src="./index.ts"></script>
+  </body>
+</html>

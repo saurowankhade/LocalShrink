@@ -1,0 +1,29 @@
+{
+  "name": "local-shrink",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local, in-place Chrome extension (MV3) that detects file upload limits from the DOM and compresses PDFs and images right inside the upload page.",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "node tests/e2e/run-e2e.mjs",
+    "icons": "node scripts/generate-icons.mjs",
+    "package": "node scripts/package.mjs"
+  },
+  "dependencies": {
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.10.38"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.0",
+    "playwright-core": "^1.50.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vitest": "^3.0.5"
+  }
+}
