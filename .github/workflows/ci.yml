@@ -1,8 +1,6 @@
-name: CI
+name: PR Check
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
 
@@ -14,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify-and-package:
+  check:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -35,16 +33,5 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Build extension
+      - name: Verify build
         run: npm run build
-
-      - name: Package extension ZIP
-        run: npm run package
-
-      - name: Upload extension artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: localshrink-extension
-          path: localshrink-v*.zip
-          if-no-files-found: error
-          retention-days: 14

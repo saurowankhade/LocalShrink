@@ -1,19 +1,48 @@
-name: Release
+name: Build & Release
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_bump:
+        description: 'Version bump (ignored if custom_version is provided)'
+        type: choice
+        required: true
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+      custom_version:
+        description: 'Optional exact version (e.g. 0.2.0 or 1.0.0-beta.1)'
+        type: string
+        required: false
+        default: ''
+      release_notes:
+        description: 'Optional summary notes to include above auto-generated updates'
+        type: string
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark release as pre-release'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
 
+concurrency:
+  group: localshrink-release
+  cancel-in-progress: false
+
 jobs:
-  release:
+  build-and-release:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -23,6 +52,26 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Bump version in package.json and manifest.json
+        id: version
+        env:
+          INPUT_BUMP: ${{ inputs.version_bump }}
+          INPUT_CUSTOM: ${{ inputs.custom_version }}
+        run: |
+          TARGET="$INPUT_BUMP"
+          if [ -n "$INPUT_CUSTOM" ]; then
+            TARGET="$INPUT_CUSTOM"
+          fi
+          NEXT_VERSION="$(node scripts/bump-version.mjs "$TARGET")"
+          TAG="v${NEXT_VERSION}"
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "::error::Tag $TAG already exists. Choose a newer version."
+            exit 1
+          fi
+          echo "version=${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Bumped version to ${NEXT_VERSION} (${TAG})"
 
       - name: Typecheck
         run: npm run typecheck
@@ -36,12 +85,41 @@ jobs:
       - name: Package extension ZIP
         run: npm run package
 
-      - name: Publish GitHub Release
+      - name: Commit version bump and push tag
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json public/manifest.json
+          git commit -m "chore(release): ${TAG}"
+          git tag -a "$TAG" -m "LocalShrink ${TAG}"
+          git push origin "HEAD:${TARGET_BRANCH}" "$TAG"
+
+      - name: Upload packaged artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: localshrink-${{ steps.version.outputs.tag }}
+          path: localshrink-v${{ steps.version.outputs.version }}.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release with attached build
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          ZIP_FILE="$(ls localshrink-v*.zip | head -n 1)"
-          gh release create "$TAG" "$ZIP_FILE" \
-            --title "LocalShrink $TAG" \
-            --generate-notes
+          ZIP_FILE="localshrink-v${VERSION}.zip"
+          ARGS=("$TAG" "$ZIP_FILE" --title "LocalShrink ${TAG}" --generate-notes)
+          if [ -n "$CUSTOM_NOTES" ]; then
+            ARGS+=(--notes "$CUSTOM_NOTES")
+          fi
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          gh release create "${ARGS[@]}"
