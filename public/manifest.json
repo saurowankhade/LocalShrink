@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "LocalShrink — In-Place PDF & Image Compressor",
   "short_name": "LocalShrink",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Detects upload size, format, and dimension rules from the page and compresses PDFs and images 100% locally before upload.",
   "permissions": [
     "offscreen",
