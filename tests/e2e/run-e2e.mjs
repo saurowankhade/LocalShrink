@@ -421,9 +421,11 @@ async function run() {
     await popupPage.waitForTimeout(500);
     const historyCount = await popupPage.locator('#history-list .row-card').count();
     const rulesCount = await popupPage.locator('#rules-list .row-card').count();
+    const extVersion = (await popupPage.locator('#ext-version').textContent())?.trim() || '';
+    assert.ok(/^v\d+\.\d+\.\d+$/.test(extVersion), `Expected popup version badge, got "${extVersion}"`);
     assert.ok(historyCount >= 4, `Expected >= 4 history items in popup, got ${historyCount}`);
     assert.ok(rulesCount >= 1, `Expected >= 1 saved rule in popup, got ${rulesCount}`);
-    console.log(`PASS [Popup UI]: ${historyCount} history entries, ${rulesCount} saved rule(s)`);
+    console.log(`PASS [Popup UI]: ${extVersion}, ${historyCount} history entries, ${rulesCount} saved rule(s)`);
 
     assert.equal(consoleErrors.length, 0, `Unexpected page errors: ${consoleErrors.join('; ')}`);
     console.log('\nALL E2E CHECKS PASSED!');

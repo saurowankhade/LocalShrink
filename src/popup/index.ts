@@ -4,6 +4,7 @@ import { describeConstraint, formatBytes, formatSavings } from '../shared/format
 import type { DetectedInputSummary, HistoryEntry, SavedOverride } from '../shared/types';
 
 const globalToggle = document.getElementById('global-toggle') as HTMLInputElement;
+const extVersionEl = document.getElementById('ext-version') as HTMLElement | null;
 const siteHostEl = document.getElementById('site-host') as HTMLElement;
 const siteToggleBtn = document.getElementById('site-toggle-btn') as HTMLButtonElement;
 const inputCountEl = document.getElementById('input-count') as HTMLElement;
@@ -170,6 +171,9 @@ function updateSiteButton() {
 }
 
 async function init() {
+  if (extVersionEl && typeof chrome !== 'undefined' && chrome.runtime?.getManifest) {
+    extVersionEl.textContent = `v${chrome.runtime.getManifest().version}`;
+  }
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.url) {
     try {

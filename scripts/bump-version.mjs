@@ -1,15 +1,23 @@
 // Bumps version consistently across package.json, package-lock.json, and public/manifest.json.
 // Usage:
-//   node scripts/bump-version.mjs <patch|minor|major|X.Y.Z[-prerelease]> [--dry-run]
+//   node scripts/bump-version.mjs <patch|minor|major|X.Y.Z[-prerelease]> [--from X.Y.Z] [--dry-run]
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
-const target = args.find((a) => !a.startsWith('--'));
+const fromIdx = args.indexOf('--from');
+const fromVersion = fromIdx >= 0 ? args[fromIdx + 1] : undefined;
+const positional = args.filter((a, i) => !a.startsWith('--') && (fromIdx < 0 || i !== fromIdx + 1));
+const target = positional[0];
 
 if (!target) {
-  console.error('Usage: node scripts/bump-version.mjs <patch|minor|major|X.Y.Z> [--dry-run]');
+  console.error('Usage: node scripts/bump-version.mjs <patch|minor|major|X.Y.Z> [--from X.Y.Z] [--dry-run]');
+  process.exit(1);
+}
+
+if (fromIdx >= 0 && !fromVersion) {
+  console.error('Missing value for --from flag.');
   process.exit(1);
 }
 
@@ -22,10 +30,10 @@ const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
 const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 
-const current = pkg.version;
+const current = (fromVersion || pkg.version).replace(/^v/, '').trim();
 const match = current.match(/^(\d+)\.(\d+)\.(\d+)/);
 if (!match) {
-  throw new Error(`Current package.json version "${current}" is not valid semver.`);
+  throw new Error(`Base version "${current}" is not valid semver.`);
 }
 
 let [, majS, minS, patS] = match;

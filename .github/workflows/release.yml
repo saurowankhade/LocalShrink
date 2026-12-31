@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version_bump:
-        description: 'Version bump (ignored if custom_version is provided)'
+        description: 'Version bump from latest v* tag (ignored if custom_version is provided)'
         type: choice
         required: true
         default: patch
@@ -53,7 +53,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Bump version in package.json and manifest.json
+      - name: Compute and apply build version (without committing to main)
         id: version
         env:
           INPUT_BUMP: ${{ inputs.version_bump }}
@@ -63,7 +63,14 @@ jobs:
           if [ -n "$INPUT_CUSTOM" ]; then
             TARGET="$INPUT_CUSTOM"
           fi
-          NEXT_VERSION="$(node scripts/bump-version.mjs "$TARGET")"
+
+          LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)"
+          BUMP_ARGS=("$TARGET")
+          if [ -n "$LATEST_TAG" ]; then
+            BUMP_ARGS+=(--from "$LATEST_TAG")
+          fi
+
+          NEXT_VERSION="$(node scripts/bump-version.mjs "${BUMP_ARGS[@]}")"
           TAG="v${NEXT_VERSION}"
           if git rev-parse "$TAG" >/dev/null 2>&1; then
             echo "::error::Tag $TAG already exists. Choose a newer version."
@@ -71,7 +78,8 @@ jobs:
           fi
           echo "version=${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Bumped version to ${NEXT_VERSION} (${TAG})"
+          echo "zip=localshrink-v${NEXT_VERSION}.zip" >> "$GITHUB_OUTPUT"
+          echo "Base tag: ${LATEST_TAG:-none} -> Building version ${NEXT_VERSION} (${TAG})"
 
       - name: Typecheck
         run: npm run typecheck
@@ -82,40 +90,26 @@ jobs:
       - name: Build extension
         run: npm run build
 
-      - name: Package extension ZIP
+      - name: Package Chrome Web Store ZIP
         run: npm run package
 
-      - name: Commit version bump and push tag
+      - name: Verify manifest.json is at ZIP root
         env:
-          TAG: ${{ steps.version.outputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
-          TARGET_BRANCH: ${{ github.ref_name }}
+          ZIP_FILE: ${{ steps.version.outputs.zip }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json package-lock.json public/manifest.json
-          git commit -m "chore(release): ${TAG}"
-          git tag -a "$TAG" -m "LocalShrink ${TAG}"
-          git push origin "HEAD:${TARGET_BRANCH}" "$TAG"
+          unzip -l "$ZIP_FILE" | awk '{print $4}' | grep -qx 'manifest.json'
+          echo "Verified: manifest.json is at the root of ${ZIP_FILE}"
 
-      - name: Upload packaged artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: localshrink-${{ steps.version.outputs.tag }}
-          path: localshrink-v${{ steps.version.outputs.version }}.zip
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Create GitHub Release with attached build
+      - name: Create GitHub Release with direct uploadable ZIP
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
+          ZIP_FILE: ${{ steps.version.outputs.zip }}
+          TARGET_SHA: ${{ github.sha }}
           CUSTOM_NOTES: ${{ inputs.release_notes }}
           IS_PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          ZIP_FILE="localshrink-v${VERSION}.zip"
-          ARGS=("$TAG" "$ZIP_FILE" --title "LocalShrink ${TAG}" --generate-notes)
+          ARGS=("$TAG" "$ZIP_FILE" --target "$TARGET_SHA" --title "LocalShrink ${TAG}" --generate-notes)
           if [ -n "$CUSTOM_NOTES" ]; then
             ARGS+=(--notes "$CUSTOM_NOTES")
           fi
@@ -123,3 +117,15 @@ jobs:
             ARGS+=(--prerelease)
           fi
           gh release create "${ARGS[@]}"
+
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ZIP_FILE}"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          {
+            echo "## LocalShrink ${TAG} released"
+            echo ""
+            echo "Direct Chrome Web Store ZIP (no extra unzip needed):"
+            echo "- [Download ${ZIP_FILE}](${DOWNLOAD_URL})"
+            echo "- [View release notes](${RELEASE_URL})"
+            echo ""
+            echo "No version-bump commit was pushed to main."
+          } >> "$GITHUB_STEP_SUMMARY"

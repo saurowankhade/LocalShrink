@@ -167,10 +167,10 @@ Pushes to `main` do not trigger builds.
 - **[Build and Release](.github/workflows/release.yml):** Run manually from **Actions -> Build & Release -> Run workflow**:
   1. Select `patch`, `minor`, or `major`, or enter an exact `custom_version` such as `0.2.0` or `1.0.0-beta.1`.
   2. Optionally add summary `release_notes` or mark the release as a pre-release.
-  3. The workflow updates `package.json`, `package-lock.json`, and `public/manifest.json` (stripping pre-release suffixes for Chrome), runs checks, builds, and packages `localshrink-vX.Y.Z.zip`.
-  4. It commits the version bump, pushes the `vX.Y.Z` tag, uploads the ZIP artifact, and publishes a GitHub Release with `localshrink-vX.Y.Z.zip` attached and auto-generated commit and PR notes.
+  3. The workflow reads the latest `vX.Y.Z` tag, applies the bumped version only inside the build runner (stripping pre-release suffixes for Chrome), runs checks, builds, packages `localshrink-vX.Y.Z.zip`, and verifies `manifest.json` is at the ZIP root.
+  4. It publishes a GitHub Release tagged on the current commit with the direct uploadable `localshrink-vX.Y.Z.zip` attached and adds a direct download link to the workflow summary. It does **not** push any version-bump commit back to `main` and does **not** create double-zipped Actions artifacts.
 
-Make sure **Settings -> Actions -> General -> Workflow permissions** is set to **Read and write permissions** so the release workflow can push the version commit, tag, and GitHub Release.
+Make sure **Settings -> Actions -> General -> Workflow permissions** is set to **Read and write permissions** so the release workflow can create the tag and GitHub Release.
 
 ## Frequently asked questions
 
