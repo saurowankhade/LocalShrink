@@ -228,6 +228,7 @@ async function processSelectedFiles(
   try {
     const nextFiles: File[] = [];
     let anyModified = false;
+    let anyBoosted = false;
     let totalOrig = 0;
     let totalOut = 0;
     const warnings: string[] = [];
@@ -263,13 +264,18 @@ async function processSelectedFiles(
         continue;
       }
 
-      // Compression IS required (or explicitly requested manually)
+      // Compression or size boost IS required (or explicitly requested manually)
+      const isBoost = evalRes.action === 'boost';
       entry.overlay.update({
         tone: 'working',
         constraint: entry.constraint,
-        stage: evalRes.action === 'compress' ? `Fixing ${evalRes.reasons[0]}…` : 'Compressing…',
-        title: `Compressing ${file.name}…`,
-        detail: evalRes.action === 'compress' ? evalRes.message : 'Applying local optimization',
+        stage: isBoost
+          ? 'Adjusting size to meet minimum...'
+          : evalRes.action === 'compress'
+            ? `Fixing ${evalRes.reasons[0]}...`
+            : 'Compressing...',
+        title: isBoost ? `Adjusting ${file.name}...` : `Compressing ${file.name}...`,
+        detail: evalRes.action === 'compress' || isBoost ? evalRes.message : 'Applying local optimization',
         percent: 5,
         canUndo: false,
         canManualCompress: false,
@@ -307,10 +313,11 @@ async function processSelectedFiles(
 
       if (resultMeta.warning) warnings.push(resultMeta.warning);
 
-      // Only replace when actually modified/smaller (unless format or dimensions changed)
+      // Only replace when actually modified/smaller (or boosted to meet min)
       if (!resultMeta.skipped) {
         nextFiles.push(outFile);
         anyModified = true;
+        if (resultMeta.compressedSize > resultMeta.originalSize) anyBoosted = true;
         logHistory(resultMeta);
       } else {
         nextFiles.push(file);
@@ -328,18 +335,22 @@ async function processSelectedFiles(
       const summary = formatSuccessSummary(totalOrig, totalOut);
       const extraMeta =
         firstOut && firstOut.type === 'application/pdf' && files[0]?.type.startsWith('image/')
-          ? 'Converted image → PDF locally.'
-          : 'Ready to upload (processed 100% locally).';
+          ? 'Converted image -> PDF locally.'
+          : anyBoosted
+            ? 'Adjusted locally to meet the required size range.'
+            : 'Ready to upload (processed 100% locally).';
       entry.lastFile = {
         name: firstOut?.name || files[0].name,
         originalSize: totalOrig,
         compressedSize: totalOut,
-        status: `Compressed ${formatSavings(totalOrig, totalOut)}`,
+        status: anyBoosted
+          ? `Increased size (${formatBytes(totalOut)})`
+          : `Compressed ${formatSavings(totalOrig, totalOut)}`,
       };
       entry.overlay.update({
         tone: 'success',
         constraint: entry.constraint,
-        title: `Compressed · ${summary}`,
+        title: anyBoosted ? `Adjusted size · ${summary}` : `Compressed · ${summary}`,
         detail: extraMeta,
         warning: warnings.length > 0 ? warnings.join(' ') : undefined,
         previewUrl: entry.previewUrl,
@@ -614,9 +625,10 @@ window.addEventListener(
       entry.constraint.maxHeight !== undefined;
     const maybeNeedsWork =
       (hasImages && needsDimCheck) ||
-      files.some(
-        (f) => evaluateFile({ name: f.name, type: f.type, size: f.size }, entry.constraint).action === 'compress',
-      );
+      files.some((f) => {
+        const action = evaluateFile({ name: f.name, type: f.type, size: f.size }, entry.constraint).action;
+        return action === 'compress' || action === 'boost';
+      });
     if (maybeNeedsWork) {
       // Hold back premature `input` alerts; `change` right after will compress and re-dispatch both events.
       event.stopImmediatePropagation();
@@ -660,7 +672,7 @@ window.addEventListener(
       const results = files.map((f) =>
         evaluateFile({ name: f.name, type: f.type, size: f.size }, entry.constraint),
       );
-      const needsWork = results.some((r) => r.action === 'compress');
+      const needsWork = results.some((r) => r.action === 'compress' || r.action === 'boost');
       const underMin = results.find((r) => r.action === 'warn-under-min');
       if (!needsWork) {
         if (underMin) {

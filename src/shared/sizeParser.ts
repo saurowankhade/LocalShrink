@@ -4,62 +4,93 @@ const UNIT_MULTIPLIER: Record<string, number> = {
   b: 1,
   byte: 1,
   bytes: 1,
+  k: 1024,
   kb: 1024,
   kib: 1024,
-  k: 1024,
+  kilobyte: 1024,
+  kilobytes: 1024,
+  m: 1024 * 1024,
   mb: 1024 * 1024,
   mib: 1024 * 1024,
-  m: 1024 * 1024,
+  megabyte: 1024 * 1024,
+  megabytes: 1024 * 1024,
+  g: 1024 * 1024 * 1024,
   gb: 1024 * 1024 * 1024,
   gib: 1024 * 1024 * 1024,
+  gigabyte: 1024 * 1024 * 1024,
+  gigabytes: 1024 * 1024 * 1024,
 };
 
 function toBytes(valueStr: string, unitStr: string): number | undefined {
   const num = Number.parseFloat(valueStr.replace(/,/g, ''));
   if (!Number.isFinite(num) || num <= 0) return undefined;
-  const key = unitStr.toLowerCase().replace(/\./g, '');
+  const key = unitStr.toLowerCase().replace(/[\s.]/g, '');
   const mult = UNIT_MULTIPLIER[key];
   if (!mult) return undefined;
   const bytes = Math.round(num * mult);
-  // Sanity bounds: ignore tiny (< 512 bytes except explicit bytes >= 100) or absurd (> 500 MB) matches.
+  // Sanity bounds: ignore tiny (< 100 bytes) or absurd (> 500 MB) matches.
   if (bytes < 100 || bytes > 500 * 1024 * 1024) return undefined;
   return bytes;
 }
 
-const SIZE_UNIT_RE = '(?:kib|mib|gib|bytes|byte|kb|mb|gb|b)\\b';
+const SIZE_UNIT_RE =
+  '(?:kilo\\s*bytes?|mega\\s*bytes?|giga\\s*bytes?|kib|mib|gib|bytes|byte|k\\.b\\.?|m\\.b\\.?|kb|mb|gb|b)\\b';
+// Compact single-letter units ("500K", "2M") only when tied to explicit max/min keywords
+const COMPACT_SIZE_UNIT_RE =
+  '(?:kilo\\s*bytes?|mega\\s*bytes?|giga\\s*bytes?|kib|mib|gib|bytes|byte|k\\.b\\.?|m\\.b\\.?|kb|mb|gb|k|m|b)\\b';
 
 const RANGE_PATTERNS: RegExp[] = [
-  // "20 KB to 50 KB", "20KB - 50KB", "20 - 50 KB", "between 10 kb and 200 kb"
+  // "20 KB to 50 KB", "20KB - 50KB", "20 - 50 KB", "from 20kb to 50kb", "between 10 kb and 200 kb"
   new RegExp(
-    `(?:between\\s+)?(\\d+(?:\\.\\d+)?)\\s*(${SIZE_UNIT_RE})?\\s*(?:to|and|[-–—~])\\s*(\\d+(?:\\.\\d+)?)\\s*(${SIZE_UNIT_RE})`,
+    `(?:between\\s+|from\\s+)?(\\d+(?:[.,]\\d+)?)\\s*(${SIZE_UNIT_RE})?\\s*(?:to|and|[-–—~])\\s*(\\d+(?:[.,]\\d+)?)\\s*(${SIZE_UNIT_RE})`,
+    'gi',
+  ),
+  // "20 KB <= size <= 50 KB"
+  new RegExp(
+    `(\\d+(?:[.,]\\d+)?)\\s*(${SIZE_UNIT_RE})\\s*(?:<=|≤|<)\\s*(?:file\\s*)?size\\s*(?:<=|≤|<)\\s*(\\d+(?:[.,]\\d+)?)\\s*(${SIZE_UNIT_RE})`,
     'gi',
   ),
 ];
 
 const MAX_PATTERNS: RegExp[] = [
+  // Leading keywords: "max 200 KB", "up to 2MB", "cannot exceed 500 KB", "max. upload size: 2 MB"
+  // Negative lookbehind prevents "not be less than 15 KB" from matching as a max!
   new RegExp(
-    `(?:max(?:imum)?(?:\\.?\\s*(?:file\\s*)?size)?|up\\s*to|upto|not\\s+(?:exceed|more\\s+than|greater\\s+than)|(?:should|must)\\s+be\\s+(?:less\\s+than|under|below|at\\s+most)|less\\s+than|below|under|at\\s+most)\\s*(?:is|of|:|=|<=|≤|<)?\\s*(\\d+(?:\\.\\d+)?)\\s*(${SIZE_UNIT_RE})`,
+    `(?:max(?:imum)?(?:\\.?\\s*(?:allowed|upload|file)?\\s*(?:file\\s*)?size)?|up\\s*to|upto|allowed\\s+up\\s*to|not\\s+(?:exceed|more\\s+than|greater\\s+than|larger\\s+than|above|over)|cannot\\s+(?:exceed|be\\s+more\\s+than|be\\s+greater\\s+than|be\\s+larger\\s+than)|(?:should|must)\\s+(?:not\\s+(?:exceed|be\\s+more\\s+than|be\\s+greater\\s+than)|be\\s+(?:less\\s+than|under|below|at\\s+most|smaller\\s+than|within))|(?<!not\\s+)(?<!not\\s+be\\s+)(?:less\\s+than|smaller\\s+than|below|under|within)|at\\s+most|no\\s+more\\s+than)\\s*(?:is|of|:|=|<=|≤|<)?\\s*(\\d+(?:[.,]\\d+)?)\\s*(${COMPACT_SIZE_UNIT_RE})`,
     'gi',
   ),
-  new RegExp(`(?:<=|≤|<)\\s*(\\d+(?:\\.\\d+)?)\\s*(${SIZE_UNIT_RE})`, 'gi'),
+  // Symbolic prefix: "<= 200KB", "≤ 2MB", "< 500KB"
+  new RegExp(`(?:<=|≤|<)\\s*(\\d+(?:[.,]\\d+)?)\\s*(${SIZE_UNIT_RE})`, 'gi'),
+  // Trailing keywords: "200 KB max", "2 MB maximum", "500KB or less", "2 MB limit", "1 MB cap"
+  new RegExp(
+    `\\b(\\d+(?:[.,]\\d+)?)\\s*(${SIZE_UNIT_RE})\\s*(?:max(?:imum)?\\.?\\b|or\\s+(?:less|smaller|under|below)\\b|limit\\b|cap\\b|allowed\\b)`,
+    'gi',
+  ),
 ];
 
 const NEUTRAL_MAX_PATTERNS: RegExp[] = [
   new RegExp(
-    `(?<!min(?:imum)?\\s+)(?<!minimum\\.\\s+)(?:size\\s*limit|file\\s*size|allowed\\s*size|limit)\\s*(?:is|of|:|=)?\\s*(\\d+(?:\\.\\d+)?)\\s*(${SIZE_UNIT_RE})`,
+    `(?<!min(?:imum)?\\s+)(?<!minimum\\.\\s+)(?:size\\s*limit|file\\s*size|max\\s*upload|upload\\s*size|allowed\\s*size|limit)\\s*(?:is|of|:|=)?\\s*(\\d+(?:[.,]\\d+)?)\\s*(${SIZE_UNIT_RE})`,
     'gi',
   ),
 ];
 
 const MIN_PATTERNS: RegExp[] = [
+  // Leading keywords: "min 20 KB", "at least 10KB", "must not be less than 20 KB"
   new RegExp(
-    `(?:min(?:imum)?(?:\\.?\\s*(?:file\\s*)?size)?|at\\s+least|not\\s+less\\s+than|(?:should|must)\\s+be\\s+(?:more\\s+than|greater\\s+than|above|at\\s+least))\\s*(?:is|of|:|=|>=|≥|>)?\\s*(\\d+(?:\\.\\d+)?)\\s*(${SIZE_UNIT_RE})`,
+    `(?:min(?:imum)?(?:\\.?\\s*(?:allowed|upload|file)?\\s*(?:file\\s*)?size)?|at\\s+least|not\\s+(?:less|smaller)\\s+than|cannot\\s+be\\s+(?:less|smaller)\\s+than|(?:should|must)\\s+(?:not\\s+be\\s+(?:less|smaller)\\s+than|be\\s+(?:more\\s+than|greater\\s+than|larger\\s+than|above|over|at\\s+least))|(?<!not\\s+)(?<!not\\s+be\\s+)(?:more\\s+than|greater\\s+than|larger\\s+than|above)|no\\s+less\\s+than)\\s*(?:is|of|:|=|>=|≥|>)?\\s*(\\d+(?:[.,]\\d+)?)\\s*(${COMPACT_SIZE_UNIT_RE})`,
     'gi',
   ),
-  new RegExp(`(?:>=|≥|>)\\s*(\\d+(?:\\.\\d+)?)\\s*(${SIZE_UNIT_RE})`, 'gi'),
+  // Symbolic prefix: ">= 20KB", "≥ 10KB", "> 20KB"
+  new RegExp(`(?:>=|≥|>)\\s*(\\d+(?:[.,]\\d+)?)\\s*(${SIZE_UNIT_RE})`, 'gi'),
+  // Trailing keywords: "20 KB min", "20 KB minimum", "20 KB or more", "20 KB or larger"
+  new RegExp(
+    `\\b(\\d+(?:[.,]\\d+)?)\\s*(${SIZE_UNIT_RE})\\s*(?:min(?:imum)?\\.?\\b|or\\s+(?:more|larger|greater|above)\\b)`,
+    'gi',
+  ),
 ];
 
-const STANDALONE_SIZE_RE = new RegExp(`\\b(\\d+(?:\\.\\d+)?)\\s*(${SIZE_UNIT_RE})`, 'gi');
+const STANDALONE_SIZE_RE = new RegExp(`\\b(\\d+(?:[.,]\\d+)?)\\s*(${SIZE_UNIT_RE})`, 'gi');
 
 const EXT_TO_MIME: Record<string, string> = {
   pdf: 'application/pdf',
@@ -138,11 +169,13 @@ function parseFormatsFromText(text: string): {
   ];
 
   // Only infer format restriction from text when there is strong format context
-  // (e.g. "only", "format", "type", "allowed", "accept", or slash/comma-separated extensions)
+  // (explicit keywords, extensions, or a format listed right beside a limit/comma/parens like "(500KB or less, PDF)")
   const hasFormatCue =
-    /\b(?:only|format|formats|type|types|allowed|accept(?:ed|s)?|file|upload|jpg\s*\/\s*jpeg|pdf\s*\/\s*jp|png\s*\/\s*jp)\b/i.test(
+    /\b(?:only|format|formats|type|types|allowed|accept(?:ed|s)?|file|upload|less|max|min|up\s*to|size|jpg\s*\/\s*jpeg|pdf\s*\/\s*jp|png\s*\/\s*jp)\b/i.test(
       normalized,
-    ) || /\.(?:pdf|jpe?g|png|webp)\b/i.test(normalized);
+    ) ||
+    /\.(?:pdf|jpe?g|png|webp)\b/i.test(normalized) ||
+    /(?:\(|,|\s-\s)\s*(?:pdf|jpe?g|jpg|png|webp)\b/i.test(normalized);
 
   if (!hasFormatCue) {
     return { allowedTypes: [], allowedExtensions: [] };
@@ -167,15 +200,14 @@ function parseDimensions(text: string): {
   exactWidth?: number;
   exactHeight?: number;
 } {
-  // Ignore bare physical units like "3.5 cm x 4.5 cm" unless DPI is explicitly supplied
   const clean = text.replace(/\s+/g, ' ');
 
-  // Pattern: physical dimensions + explicit DPI ("3.5 cm x 4.5 cm at 200 dpi", "35mm × 45mm @ 300 DPI")
-  const dpiMatch = clean.match(/(?:@|\bat\b|,|\()\s*(\d{2,3})\s*dpi\b/i);
+  // Pattern 1: physical dimensions + explicit DPI ("3.5 cm x 4.5 cm at 200 dpi", "35mm × 45mm @ 300 DPI")
+  const dpiMatch = clean.match(/(?:@|\bat\b|,|\(|\bin\b)\s*(\d{2,3})\s*dpi\b/i);
   if (dpiMatch) {
     const dpi = Number.parseInt(dpiMatch[1], 10);
     const physMatch = clean.match(
-      /\b(\d+(?:\.\d+)?)\s*(cm|mm|in(?:ch(?:es)?)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*(cm|mm|in(?:ch(?:es)?)?)?\b/i,
+      /\b(\d+(?:\.\d+)?)\s*(cm|mm|in(?:ch(?:es)?)?)\s*(?:[x×*]|by)\s*(\d+(?:\.\d+)?)\s*(cm|mm|in(?:ch(?:es)?)?)?\b/i,
     );
     if (dpi >= 72 && dpi <= 1200 && physMatch) {
       const unit2 = (physMatch[4] || physMatch[2]).toLowerCase();
@@ -193,36 +225,42 @@ function parseDimensions(text: string): {
     }
   }
 
-  // Pattern: width: 200px, height: 230px (or vice-versa)
-  const widthMatch = clean.match(/\bwidth\s*[:=-]?\s*(\d{2,4})\s*(?:px|pixels?)\b/i);
-  const heightMatch = clean.match(/\bheight\s*[:=-]?\s*(\d{2,4})\s*(?:px|pixels?)\b/i);
+  // Pattern 2: width/height labels ("width: 200px, height: 230px", "W: 200px H: 230px", "width 200 x height 230 px")
+  const widthMatch = clean.match(/\b(?:width|w)\s*[:=-]?\s*(\d{2,4})\s*(?:px|pixels?)?\b/i);
+  const heightMatch = clean.match(/\b(?:height|h)\s*[:=-]?\s*(\d{2,4})\s*(?:px|pixels?)?\b/i);
   if (widthMatch && heightMatch) {
-    const w = Number.parseInt(widthMatch[1], 10);
-    const h = Number.parseInt(heightMatch[1], 10);
-    const isMax = /\bmax(?:imum)?\b|\bupto\b|\bup\s+to\b/i.test(
-      clean.slice(Math.max(0, (widthMatch.index ?? 0) - 20), (widthMatch.index ?? 0) + 10),
-    );
-    if (w >= 20 && w <= 8000 && h >= 20 && h <= 8000) {
-      return isMax ? { maxWidth: w, maxHeight: h } : { exactWidth: w, exactHeight: h };
+    const hasPxAnywhere = /(?:\d\s*|\b)(?:px|pixels?)\b/i.test(clean);
+    const explicitWord = /\bwidth\b/i.test(widthMatch[0]) && /\bheight\b/i.test(heightMatch[0]);
+    if (hasPxAnywhere || explicitWord) {
+      const w = Number.parseInt(widthMatch[1], 10);
+      const h = Number.parseInt(heightMatch[1], 10);
+      const isMax = /\bmax(?:imum)?\b|\bupto\b|\bup\s+to\b/i.test(
+        clean.slice(Math.max(0, (widthMatch.index ?? 0) - 20), (widthMatch.index ?? 0) + 12),
+      );
+      if (w >= 20 && w <= 8000 && h >= 20 && h <= 8000) {
+        return isMax ? { maxWidth: w, maxHeight: h } : { exactWidth: w, exactHeight: h };
+      }
     }
   }
 
-  // Pattern: "200 x 230 px", "200×230 pixels", "dimensions: 200x230"
-  const pairRe = /\b(\d{2,4})\s*(?:px|pixels?)?\s*[x×*]\s*(\d{2,4})\s*(px|pixels?)?\b/gi;
+  // Pattern 3: "200 x 230 px", "200×230 pixels", "200 by 230 px", "dimensions: 200x230", "200W x 230H"
+  const pairRe =
+    /\b(\d{2,4})\s*(?:w|px|pixels?)?\s*(?:[x×*]|\bby\b)\s*(\d{2,4})\s*(h|px|pixels?)?\b/gi;
   for (const m of clean.matchAll(pairRe)) {
     const w = Number.parseInt(m[1], 10);
     const h = Number.parseInt(m[2], 10);
     const hasPxUnit = Boolean(m[3]);
     const idx = m.index ?? 0;
-    const before = clean.slice(Math.max(0, idx - 32), idx);
-    const after = clean.slice(idx, Math.min(clean.length, idx + m[0].length + 12));
-    // Reject if physical units follow (cm, mm, in, inch)
-    if (/^\s*(?:cm|mm|in(?:ch(?:es)?)?|pt)\b/i.test(after.slice(m[0].length))) {
+    const before = clean.slice(Math.max(0, idx - 36), idx);
+    const after = clean.slice(idx + m[0].length, Math.min(clean.length, idx + m[0].length + 14));
+    // Reject physical units (cm, mm, in, inch, pt)
+    if (/^\s*(?:cm|mm|in(?:ch(?:es)?)?|pt)\b/i.test(after)) {
       continue;
     }
-    const hasDimContext = /\b(?:dim(?:ension)?s?|size|resolution|pixel|px|passport|photo|signature|w\s*[x×]\s*h)\b/i.test(
-      before,
-    );
+    const hasDimContext =
+      /\b(?:dim(?:ension)?s?|size|resolution|pixel|px|passport|photo|signature|thumb(?:print)?|w\s*[x×]\s*h)\b/i.test(
+        before,
+      );
     if (!hasPxUnit && !hasDimContext) continue;
     if (w < 20 || w > 8000 || h < 20 || h > 8000) continue;
 
@@ -272,7 +310,7 @@ export function parseSizeConstraints(
     confidence = 'high';
   }
 
-  // 1. Explicit range ("20 KB - 50 KB", "between 10KB and 200KB")
+  // 1. Explicit range ("20 KB - 50 KB", "between 10KB and 200KB", "from 20 KB to 50 KB")
   for (const re of RANGE_PATTERNS) {
     re.lastIndex = 0;
     const match = re.exec(normalized);
@@ -281,8 +319,6 @@ export function parseSizeConstraints(
       const unit1 = match[2] || unit2;
       const b1 = toBytes(match[1], unit1);
       const b2 = toBytes(match[3], unit2);
-      // Guard against "10 - 20 MB" accidentally matching "2024 - 2025" (already guarded by unit2)
-      // Also guard against reversed units/invalid ordering
       if (b1 && b2 && b1 < b2) {
         minBytes = b1;
         if (!maxBytes) maxBytes = b2;
@@ -292,7 +328,7 @@ export function parseSizeConstraints(
     }
   }
 
-  // 2. Explicit max ("max 200 KB", "up to 2MB", "≤ 500KB")
+  // 2. Explicit max ("max 200 KB", "up to 2MB", "200 KB max", "500KB or less", "<= 500KB")
   if (!maxBytes) {
     for (const re of MAX_PATTERNS) {
       re.lastIndex = 0;
@@ -308,7 +344,7 @@ export function parseSizeConstraints(
     }
   }
 
-  // 3. Explicit min ("min 20 KB", "at least 10KB", "minimum file size 30 KB")
+  // 3. Explicit min ("min 20 KB", "at least 10KB", "20 KB or more", "minimum file size 30 KB")
   if (!minBytes) {
     for (const re of MIN_PATTERNS) {
       re.lastIndex = 0;
@@ -340,8 +376,7 @@ export function parseSizeConstraints(
     }
   }
 
-  // 4. Fallback: if still no maxBytes, look for a single unambiguous size token (e.g., "(200 KB)" or "Photo 50KB")
-  // Avoid guessing if there are 3+ unrelated sizes in the text.
+  // 4. Fallback: if still no maxBytes, look for 1-2 unambiguous size tokens (e.g., "(200 KB)" or "Photo 50KB")
   if (!maxBytes && normalized) {
     STANDALONE_SIZE_RE.lastIndex = 0;
     const found: number[] = [];
@@ -400,7 +435,7 @@ export function parseSizeConstraints(
     allowedTypes: allowedTypes.length > 0 ? allowedTypes : undefined,
     allowedExtensions: allowedExtensions.length > 0 ? allowedExtensions : undefined,
     preferredMime: choosePreferredMime(allowedTypes),
-    sourceText: normalized ? normalized.slice(0, 220) : undefined,
+    sourceText: normalized ? normalized.slice(0, 240) : undefined,
     source: hasAny ? 'dom' : 'none',
     confidence: hasAny ? confidence : 'low',
   };

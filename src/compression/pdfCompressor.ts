@@ -2,6 +2,7 @@ import { PDFArray, PDFDocument, PDFName, PDFNumber, PDFRawStream, type PDFDict, 
 import type { CompressionJobMeta, CompressionOptions, CompressionResult } from '../shared/types';
 import { safeTargetBytes } from '../shared/evaluator';
 import { replaceFileExtension } from '../shared/format';
+import { computeBoostTargetBytes, padPdfWithXmpMetadata } from './sizeBooster';
 
 type AnyCanvas = OffscreenCanvas | HTMLCanvasElement;
 
@@ -621,9 +622,64 @@ export async function compressPdf(
   onProgress?: (stage: string, percent: number) => void,
 ): Promise<CompressionResult> {
   const maxBytes = options.maxBytes;
+  const minBytes = options.minBytes;
   const ceiling = maxBytes ? safeTargetBytes(maxBytes) : undefined;
   const allowRasterize = options.allowRasterize !== false;
   const outName = replaceFileExtension(meta.name, 'application/pdf');
+
+  // If the PDF is below the required minimum size, pad safely using an XMP Metadata stream
+  if (minBytes !== undefined && inputBytes.length < minBytes) {
+    onProgress?.('Increasing PDF size to meet minimum requirement...', 40);
+    try {
+      const targetBoost = computeBoostTargetBytes(minBytes, maxBytes);
+      const boosted = await padPdfWithXmpMetadata(inputBytes, targetBoost);
+      const metMin = boosted.length >= minBytes;
+      const metMax = maxBytes === undefined || boosted.length <= maxBytes;
+      onProgress?.('Done', 100);
+      return {
+        name: outName,
+        mime: 'application/pdf',
+        originalSize: inputBytes.length,
+        compressedSize: boosted.length,
+        strategy: 'pdf-xmp-pad',
+        rasterized: false,
+        metLimit: metMin && metMax,
+        skipped: boosted.length === inputBytes.length,
+        warning: metMin
+          ? 'Adjusted locally using spec-valid XMP metadata to meet the minimum size.'
+          : 'Could not increase PDF size to the required minimum.',
+        bytes: boosted,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/encrypt/i.test(msg)) {
+        return {
+          name: meta.name,
+          mime: 'application/pdf',
+          originalSize: inputBytes.length,
+          compressedSize: inputBytes.length,
+          strategy: 'skipped-encrypted',
+          rasterized: false,
+          metLimit: false,
+          skipped: true,
+          warning: 'PDF is password-protected or encrypted; cannot adjust size locally without unlocking it.',
+          bytes: inputBytes,
+        };
+      }
+      return {
+        name: meta.name,
+        mime: 'application/pdf',
+        originalSize: inputBytes.length,
+        compressedSize: inputBytes.length,
+        strategy: 'pad-failed',
+        rasterized: false,
+        metLimit: false,
+        skipped: true,
+        warning: `Could not increase PDF size (${msg}).`,
+        bytes: inputBytes,
+      };
+    }
+  }
 
   let tier1Bytes: Uint8Array = inputBytes;
   let tier1Strategy = 'kept-original';

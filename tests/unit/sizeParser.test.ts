@@ -140,4 +140,47 @@ describe('parseSizeConstraints', () => {
     expect(c.minBytes).toBe(500 * 1024);
     expect(c.maxBytes).toBe(2 * 1024 * 1024);
   });
+
+  it('parses trailing max/min keywords, spelled-out units, and compact units', () => {
+    const cases: Array<[string, number | undefined, number | undefined]> = [
+      ['200 KB max', undefined, 200 * 1024],
+      ['2 MB maximum allowed', undefined, 2 * 1024 * 1024],
+      ['500KB or less', undefined, 500 * 1024],
+      ['Resume (500KB or less, PDF)', undefined, 500 * 1024],
+      ['1 MB limit', undefined, 1024 * 1024],
+      ['File cannot exceed 350 kilobytes', undefined, 350 * 1024],
+      ['Max upload size: 2 megabytes', undefined, 2 * 1024 * 1024],
+      ['max 500K', undefined, 500 * 1024],
+      ['max 2M', undefined, 2 * 1024 * 1024],
+      ['20 KB minimum', 20 * 1024, undefined],
+      ['50 KB or more', 50 * 1024, undefined],
+      ['from 20 KB to 50 KB', 20 * 1024, 50 * 1024],
+      ['20 kilobytes to 50 kilobytes', 20 * 1024, 50 * 1024],
+      ['20 KB <= size <= 50 KB', 20 * 1024, 50 * 1024],
+      ['Must not be less than 15 KB and not exceed 45 KB', 15 * 1024, 45 * 1024],
+    ];
+    for (const [text, expectedMin, expectedMax] of cases) {
+      const c = parseSizeConstraints(text);
+      expect(c.minBytes, `minBytes failed for "${text}"`).toBe(expectedMin);
+      expect(c.maxBytes, `maxBytes failed for "${text}"`).toBe(expectedMax);
+    }
+  });
+
+  it('parses alternate pixel dimension formats', () => {
+    const by = parseSizeConstraints('Passport photo 200 by 230 pixels');
+    expect(by.exactWidth).toBe(200);
+    expect(by.exactHeight).toBe(230);
+
+    const wh = parseSizeConstraints('Signature W: 140px H: 60px, 10-20 KB');
+    expect(wh.exactWidth).toBe(140);
+    expect(wh.exactHeight).toBe(60);
+
+    const trailingPx = parseSizeConstraints('width 200 x height 230 px');
+    expect(trailingPx.exactWidth).toBe(200);
+    expect(trailingPx.exactHeight).toBe(230);
+
+    const whCompact = parseSizeConstraints('Photo 200W x 230H');
+    expect(whCompact.exactWidth).toBe(200);
+    expect(whCompact.exactHeight).toBe(230);
+  });
 });

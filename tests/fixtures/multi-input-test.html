@@ -203,7 +203,7 @@
     <h2>6. Minimum-size alert() validator (fires if file is smaller than required)</h2>
     <div class="panel">
       <label for="alert-min-photo"><strong>Minimum Size Photo (JPG only, 20 KB to 50 KB)</strong></label>
-      <span class="hint">Triggers a portal alert() and clears input.value if the selected file is below 20 KB. LocalShrink warns without compressing further.</span>
+      <span class="hint">Triggers a portal alert() and clears input.value if the selected file is below 20 KB. LocalShrink boosts size locally using spec-valid metadata so it passes the 20 KB minimum before any alert fires.</span>
       <input type="file" id="alert-min-photo" accept=".jpg,.jpeg" onchange="strictMinInlineCheck(this, 20 * 1024, 50 * 1024)" />
       <div style="margin-top: 10px;">
         <button type="button" id="download-tiny-jpg" class="upload-btn" style="border: none; background: #475569;">Download tiny test JPG (~3 KB)</button>

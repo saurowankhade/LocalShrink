@@ -311,18 +311,24 @@ async function run() {
     assert.ok(pngAfter.size <= 50 * 1024);
     console.log(`PASS [PNG -> JPG + resize]: ${pngBuf.length}B -> ${pngAfter.size}B (${pngAfter.name})`);
 
-    // 7. Test UNDER-MIN warning: tiny JPEG is NOT compressed further
+    // 7. Test UNDER-MIN AUTO-BOOST: tiny JPEG (< 20 KB) is increased into 20-50 KB at exact 200x230 px!
     await setInputFileFromBuffer(page, '#photo-input', 'tiny.jpg', 'image/jpeg', tinyJpgBuf);
     await waitForFileChangeEvent(page, 'photo-input', 4);
     const tinyAfter = await readInputFileInfo(page, '#photo-input');
-    assert.equal(tinyAfter.size, tinyJpgBuf.length, 'Undersized file must NOT be modified');
-    const sawWarn = await page.evaluate(() =>
+    assert.ok(
+      tinyAfter.size >= 20 * 1024 && tinyAfter.size <= 50 * 1024,
+      `Expected boosted JPEG in [20 KB, 50 KB], got ${tinyAfter.size}`,
+    );
+    assert.equal(tinyAfter.width, 200, 'Boosted JPEG must keep exact width 200');
+    assert.equal(tinyAfter.height, 230, 'Boosted JPEG must keep exact height 230');
+    assert.equal(tinyAfter.type, 'image/jpeg');
+    const sawAdjusted = await page.evaluate(() =>
       Array.from(document.querySelectorAll('[data-localshrink-host]')).some((h) =>
-        h.shadowRoot?.querySelector('[data-sc-status="warning"]')?.textContent?.includes('minimum'),
+        (h.shadowRoot?.querySelector('[data-sc-status="success"]')?.textContent || '').includes('Adjusted'),
       ),
     );
-    assert.ok(sawWarn, 'Expected minimum-size warning card');
-    console.log('PASS [under-min warning]: warned and left untouched at', tinyAfter.size, 'bytes');
+    assert.ok(sawAdjusted, 'Expected Adjusted size success card for boosted JPEG');
+    console.log(`PASS [under-min auto-boost JPEG]: ${tinyJpgBuf.length}B -> ${tinyAfter.size}B (${tinyAfter.width}x${tinyAfter.height})`);
 
     // 8. Test OVERSIZED SCANNED PDF (> 200 KB) -> Tier 1 embedded-image compression under 200 KB
     const scannedPdfBuf = await generateScannedPdf(bigJpgBuf.toString('base64'));

@@ -27,7 +27,7 @@ export interface FileLike {
   height?: number;
 }
 
-export type EvaluationAction = 'pass' | 'compress' | 'warn-under-min' | 'unsupported';
+export type EvaluationAction = 'pass' | 'compress' | 'boost' | 'warn-under-min' | 'unsupported';
 
 export interface EvaluationResult {
   action: EvaluationAction;

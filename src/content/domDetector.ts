@@ -6,29 +6,81 @@ function readText(el: Element | null | undefined): string {
   return (el.textContent || '').replace(/\s+/g, ' ').trim();
 }
 
-function getExplicitAttrMaxBytes(input: HTMLInputElement): number | undefined {
-  const candidates = [
-    input.getAttribute('data-max-size'),
-    input.getAttribute('data-maxsize'),
-    input.getAttribute('data-max-file-size'),
-    input.getAttribute('data-max-bytes'),
-    input.getAttribute('data-file-size-limit'),
-    input.getAttribute('max-size'),
-  ];
-  for (const raw of candidates) {
-    if (!raw) continue;
-    const trimmed = raw.trim();
-    // Numeric attribute: assume bytes if >= 1024, KB if smaller (common ASP.NET/jQuery pattern)
-    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-      const num = Number.parseFloat(trimmed);
-      if (num > 0) {
-        return num >= 1024 ? Math.round(num) : Math.round(num * 1024);
-      }
+function parseNumericSizeAttr(raw: string | null, keyword: 'max' | 'min'): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const num = Number.parseFloat(trimmed);
+    if (num > 0) {
+      // Convention across ASP.NET/jQuery/Dropzone/FilePond: >= 1024 means bytes, < 1024 means KB
+      return num >= 1024 ? Math.round(num) : Math.round(num * 1024);
     }
-    const parsed = parseSizeConstraints(`max ${trimmed}`);
-    if (parsed.maxBytes) return parsed.maxBytes;
   }
-  return undefined;
+  const parsed = parseSizeConstraints(`${keyword} ${trimmed}`);
+  return keyword === 'max' ? parsed.maxBytes : parsed.minBytes;
+}
+
+function getExplicitAttrLimits(input: HTMLInputElement): {
+  maxBytes?: number;
+  minBytes?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  exactWidth?: number;
+  exactHeight?: number;
+  acceptOverride?: string;
+} {
+  const maxAttrs = [
+    'data-max-size',
+    'data-maxsize',
+    'data-max-file-size',
+    'data-max-bytes',
+    'data-file-size-limit',
+    'data-max',
+    'data-limit',
+    'data-size-limit',
+    'data-allowed-size',
+    'data-val-filesize-max',
+    'data-parsley-max-file-size',
+    'data-rule-filesize',
+    'data-bv-file-maxsize',
+    'max-size',
+  ];
+  let maxBytes: number | undefined;
+  for (const attr of maxAttrs) {
+    maxBytes = parseNumericSizeAttr(input.getAttribute(attr), 'max');
+    if (maxBytes !== undefined) break;
+  }
+
+  const minAttrs = [
+    'data-min-size',
+    'data-minsize',
+    'data-min-file-size',
+    'data-min-bytes',
+    'data-min',
+    'data-val-filesize-min',
+    'data-bv-file-minsize',
+    'min-size',
+  ];
+  let minBytes: number | undefined;
+  for (const attr of minAttrs) {
+    minBytes = parseNumericSizeAttr(input.getAttribute(attr), 'min');
+    if (minBytes !== undefined) break;
+  }
+
+  const parsePx = (v: string | null) => {
+    if (!v) return undefined;
+    const n = Number.parseInt(v, 10);
+    return Number.isFinite(n) && n >= 20 && n <= 8000 ? n : undefined;
+  };
+
+  const exactWidth = parsePx(input.getAttribute('data-exact-width') || input.getAttribute('data-width'));
+  const exactHeight = parsePx(input.getAttribute('data-exact-height') || input.getAttribute('data-height'));
+  const maxWidth = parsePx(input.getAttribute('data-max-width'));
+  const maxHeight = parsePx(input.getAttribute('data-max-height'));
+  const acceptOverride = input.getAttribute('data-accept') || undefined;
+
+  return { maxBytes, minBytes, maxWidth, maxHeight, exactWidth, exactHeight, acceptOverride };
 }
 
 export function getAssociatedLabel(input: HTMLInputElement): HTMLElement | null {
@@ -75,28 +127,43 @@ export function getInputOverrideKey(input: HTMLInputElement, index: number): str
   return `${path}::input-${index}`;
 }
 
+function isSafeContextSibling(el: Element | null | undefined): el is Element {
+  if (!el) return false;
+  if (el.hasAttribute('data-localshrink-host')) return false;
+  if (el.querySelector('input[type="file"]')) return false;
+  return true;
+}
+
 /**
  * Collects ranked text scopes around an `<input type="file">`, ordered from
  * most specific (element attributes, label, aria-describedby, table cell)
- * to broader (row, field wrapper, fieldset) so nearby inputs never leak limits
- * into one another.
+ * to broader (parent siblings, field wrapper, fieldset legend, section note)
+ * so nearby inputs never leak limits into one another.
  */
 function collectContextScopes(input: HTMLInputElement): string[] {
   const scopes: string[] = [];
-  const push = (text: string) => {
+  const push = (text: string, maxLen = 1400) => {
     const clean = text.replace(/\s+/g, ' ').trim();
-    if (!clean || clean.length > 700) return;
+    if (!clean || clean.length > maxLen) return;
     if (!scopes.includes(clean)) scopes.push(clean);
   };
 
-  // Scope 0: Direct attributes on the input itself
+  // Scope 0: Direct attributes on the input itself (including Bootstrap/ASP.NET/validator attrs)
   const attrParts = [
     input.getAttribute('title') || '',
     input.getAttribute('aria-label') || '',
     input.getAttribute('placeholder') || '',
     input.getAttribute('data-hint') || '',
     input.getAttribute('data-help') || '',
+    input.getAttribute('data-tooltip') || '',
+    input.getAttribute('data-bs-original-title') || '',
+    input.getAttribute('data-original-title') || '',
+    input.getAttribute('data-bs-content') || '',
+    input.getAttribute('data-content') || '',
     input.getAttribute('data-error-size') || '',
+    input.getAttribute('data-err-msg') || '',
+    input.getAttribute('data-error-msg') || '',
+    input.getAttribute('data-val-filesize') || '',
   ].filter(Boolean);
   if (attrParts.length > 0) push(attrParts.join(' '));
 
@@ -113,26 +180,25 @@ function collectContextScopes(input: HTMLInputElement): string[] {
     push(text);
   }
 
-  // Scope 2: Associated <label>
+  // Scope 2: Associated <label> (and its own title/sibling hint if wrapped)
   const label = getAssociatedLabel(input);
-  if (label) push(readText(label));
+  if (label) {
+    push([readText(label), label.getAttribute('title') || ''].filter(Boolean).join(' '));
+  }
 
-  // Scope 3: Immediate sibling helper text (e.g. <small>, <span class="hint">, <p>, <div>)
+  // Scope 3: Immediate sibling helper text (skip LocalShrink pills & siblings holding another input)
   const siblingTexts: string[] = [];
-  for (const sib of [input.nextElementSibling, input.previousElementSibling]) {
-    if (!sib) continue;
-    // Skip LocalShrink's own injected pill host
-    if (sib.hasAttribute('data-localshrink-host')) continue;
-    // Don't pull text from a sibling that contains another file input
-    if (sib.querySelector('input[type="file"]')) continue;
+  for (const sib of [input.previousElementSibling, input.nextElementSibling]) {
+    if (!isSafeContextSibling(sib)) continue;
     const t = readText(sib);
-    if (t && t.length <= 260) siblingTexts.push(t);
+    if (t && t.length <= 400) siblingTexts.push(t);
   }
   if (siblingTexts.length > 0) push(siblingTexts.join(' '));
 
-  // Scope 4: Parent container / table cell / form group (stop before crossing into multi-input wrappers!)
+  // Scope 4: Parent container / table cell / form group AND adjacent wrapper siblings
+  // (covers Bootstrap/Tailwind/React forms where label/hint sits in a sibling div!)
   let current: HTMLElement | null = input.parentElement;
-  for (let depth = 0; depth < 4 && current; depth++) {
+  for (let depth = 0; depth < 5 && current; depth++) {
     if (current.tagName === 'BODY' || current.tagName === 'HTML' || current.tagName === 'FORM') {
       break;
     }
@@ -140,12 +206,33 @@ function collectContextScopes(input: HTMLInputElement): string[] {
     if (fileInputCount > 1) break;
 
     const t = readText(current);
-    if (t && t.length <= 500) {
-      push(t);
+    if (t) push(t);
+
+    // Check immediate sibling of this single-input wrapper (e.g. label-row above input-row)
+    const adjParts: string[] = [];
+    for (const adj of [current.previousElementSibling, current.nextElementSibling]) {
+      if (!isSafeContextSibling(adj)) continue;
+      // Avoid absorbing a huge multi-section heading or unrelated button bar
+      if (adj.tagName === 'SCRIPT' || adj.tagName === 'STYLE') continue;
+      const at = readText(adj);
+      if (at && at.length <= 360) adjParts.push(at);
     }
-    // Prefer stopping after hitting a semantic field row or form-group
+    if (adjParts.length > 0) push(adjParts.join(' '));
+
     if (current.tagName === 'TR' || current.tagName === 'FIELDSET') break;
     current = current.parentElement;
+  }
+
+  // Scope 5: Shared <fieldset><legend> or nearest table header / section heading fallback
+  const fieldset = input.closest('fieldset');
+  if (fieldset) {
+    const legend = fieldset.querySelector('legend');
+    if (legend) push(readText(legend), 400);
+  }
+  const table = input.closest('table');
+  if (table) {
+    const caption = table.querySelector('caption');
+    if (caption) push(readText(caption), 400);
   }
 
   return scopes;
@@ -155,16 +242,32 @@ export function detectConstraintForInput(
   input: HTMLInputElement,
   override?: SavedOverride,
 ): FileConstraint {
-  const accept = input.getAttribute('accept') || '';
-  const attrMaxBytes = getExplicitAttrMaxBytes(input);
+  const attrs = getExplicitAttrLimits(input);
+  const accept = input.getAttribute('accept') || attrs.acceptOverride || '';
   const scopes = collectContextScopes(input);
 
   // Merge signals from most-specific scope outward; first scope that yields each
   // field wins so broader text never overrides a closer label/hint.
-  let merged: FileConstraint = parseSizeConstraints('', accept, attrMaxBytes);
+  let merged: FileConstraint = parseSizeConstraints('', accept, attrs.maxBytes);
+  if (attrs.minBytes !== undefined && (merged.maxBytes === undefined || attrs.minBytes < merged.maxBytes)) {
+    merged.minBytes = attrs.minBytes;
+    merged.source = 'dom';
+    merged.confidence = 'high';
+  }
+  if (attrs.exactWidth && attrs.exactHeight) {
+    merged.exactWidth = attrs.exactWidth;
+    merged.exactHeight = attrs.exactHeight;
+    merged.source = 'dom';
+    merged.confidence = 'high';
+  } else if (attrs.maxWidth && attrs.maxHeight) {
+    merged.maxWidth = attrs.maxWidth;
+    merged.maxHeight = attrs.maxHeight;
+    merged.source = 'dom';
+    merged.confidence = 'high';
+  }
 
   for (const scopeText of scopes) {
-    const parsed = parseSizeConstraints(scopeText, accept, attrMaxBytes);
+    const parsed = parseSizeConstraints(scopeText, accept, attrs.maxBytes);
     if (
       merged.maxBytes === undefined &&
       parsed.maxBytes !== undefined &&
@@ -210,8 +313,12 @@ export function detectConstraintForInput(
       merged.source = 'dom';
     }
 
-    // Stop early once we have max size + format (avoid over-scanning unrelated text)
-    if (merged.maxBytes !== undefined && merged.allowedTypes && merged.exactWidth !== undefined) {
+    // Stop early once we have max size + min/format + dims
+    if (
+      merged.maxBytes !== undefined &&
+      merged.allowedTypes &&
+      (merged.exactWidth !== undefined || merged.maxWidth !== undefined)
+    ) {
       break;
     }
   }

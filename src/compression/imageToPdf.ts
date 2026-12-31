@@ -3,6 +3,7 @@ import type { CompressionJobMeta, CompressionOptions, CompressionResult } from '
 import { safeTargetBytes } from '../shared/evaluator';
 import { replaceFileExtension } from '../shared/format';
 import { compressImage } from './imageCompressor';
+import { computeBoostTargetBytes, padPdfWithXmpMetadata } from './sizeBooster';
 
 /**
  * Converts a user-supplied image (JPG/PNG/WebP/BMP/GIF) into a single-page PDF,
@@ -62,9 +63,20 @@ export async function convertImageToPdf(
     height: drawH,
   });
 
-  const pdfBytes = await doc.save({ useObjectStreams: true, addDefaultPage: false });
+  let pdfBytes = await doc.save({ useObjectStreams: true, addDefaultPage: false });
+  let padded = false;
+  if (options.minBytes !== undefined && pdfBytes.length < options.minBytes) {
+    const boostTarget = computeBoostTargetBytes(options.minBytes, options.maxBytes);
+    const boosted = await padPdfWithXmpMetadata(pdfBytes, boostTarget);
+    if (boosted.length > pdfBytes.length) {
+      pdfBytes = boosted;
+      padded = true;
+    }
+  }
   const outName = replaceFileExtension(meta.name, 'application/pdf');
-  const metLimit = options.maxBytes === undefined || pdfBytes.length <= options.maxBytes;
+  const metMin = options.minBytes === undefined || pdfBytes.length >= options.minBytes;
+  const metMax = options.maxBytes === undefined || pdfBytes.length <= options.maxBytes;
+  const metLimit = metMin && metMax;
 
   onProgress?.('Done', 100);
   return {
@@ -74,12 +86,14 @@ export async function convertImageToPdf(
     compressedSize: pdfBytes.length,
     width: imgResult.width,
     height: imgResult.height,
-    strategy: `image→pdf(${imgResult.strategy})`,
+    strategy: `image→pdf(${imgResult.strategy}${padded ? ', xmp-pad' : ''})`,
     rasterized: false,
     metLimit,
-    warning: !metLimit && options.maxBytes !== undefined
+    warning: !metMax && options.maxBytes !== undefined
       ? 'Converted image to PDF, but output is still above the required limit.'
-      : undefined,
+      : padded
+        ? 'Adjusted locally using spec-valid XMP metadata to meet the minimum size.'
+        : undefined,
     bytes: pdfBytes,
   };
 }

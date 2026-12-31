@@ -41,7 +41,7 @@ describe('evaluateFile', () => {
     expect(res.reasons.join(' ')).toContain('size');
   });
 
-  it('warns without compressing when file is below minBytes', () => {
+  it('boosts size instead of warning when compressible file is below minBytes', () => {
     const c: FileConstraint = {
       source: 'dom',
       confidence: 'high',
@@ -50,6 +50,26 @@ describe('evaluateFile', () => {
       allowedTypes: ['image/jpeg'],
     };
     const res = evaluateFile({ name: 'tiny.jpg', type: 'image/jpeg', size: 12 * 1024 }, c);
+    expect(res.action).toBe('boost');
+
+    const pdfC: FileConstraint = {
+      source: 'dom',
+      confidence: 'high',
+      minBytes: 50 * 1024,
+      maxBytes: 200 * 1024,
+      allowedTypes: ['application/pdf'],
+    };
+    expect(evaluateFile({ name: 'tiny.pdf', type: 'application/pdf', size: 10 * 1024 }, pdfC).action).toBe('boost');
+  });
+
+  it('warns without modifying when unsupported file type is below minBytes', () => {
+    const c: FileConstraint = {
+      source: 'dom',
+      confidence: 'high',
+      minBytes: 20 * 1024,
+      maxBytes: 50 * 1024,
+    };
+    const res = evaluateFile({ name: 'tiny.zip', type: 'application/zip', size: 5 * 1024 }, c);
     expect(res.action).toBe('warn-under-min');
   });
 

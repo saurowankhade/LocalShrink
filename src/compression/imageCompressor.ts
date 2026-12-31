@@ -1,6 +1,7 @@
 import type { CompressionJobMeta, CompressionOptions, CompressionResult } from '../shared/types';
 import { safeTargetBytes } from '../shared/evaluator';
 import { replaceFileExtension } from '../shared/format';
+import { computeBoostTargetBytes, padImageBytes } from './sizeBooster';
 
 type AnyCanvas = OffscreenCanvas | HTMLCanvasElement;
 
@@ -331,28 +332,39 @@ export async function compressImage(
       throw new Error('Failed to encode compressed image.');
     }
 
-    // If result ended up below minBytes while we have headroom under maxBytes, raise quality gently
-    if (
-      minBytes !== undefined &&
-      bestBytes.length < minBytes &&
-      (bestMime === 'image/jpeg' || bestMime === 'image/webp') &&
-      maxBytes !== undefined &&
-      bestQuality < 0.98
-    ) {
-      const dims = exactDims
-        ? { width: options.targetWidth!, height: options.targetHeight! }
-        : { width: bestW, height: bestH };
-      const canvas = drawResized(bitmap, dims.width, dims.height, bestMime === 'image/jpeg', exactDims);
-      const maxAllow = safeTargetBytes(maxBytes);
-      const boosted = await canvasToUint8(canvas, bestMime, 0.98);
-      if (boosted.length >= minBytes && boosted.length <= maxAllow) {
-        bestBytes = boosted;
-        bestQuality = 0.98;
-      } else if (boosted.length > maxAllow) {
-        const res = await binarySearchQuality(canvas, bestMime, maxAllow, bestQuality, 0.98, 6);
-        if (res.bytes.length >= minBytes) {
-          bestBytes = res.bytes;
-          bestQuality = res.quality;
+    // If result ended up below minBytes: first try boosting real encoding quality (staying under maxBytes),
+    // then apply spec-valid metadata padding (JPEG COM / PNG tEXt / WebP JUNK) so the file lands cleanly inside [minBytes, maxBytes].
+    let padded = false;
+    if (minBytes !== undefined && bestBytes.length < minBytes) {
+      const targetBoost = computeBoostTargetBytes(minBytes, maxBytes);
+      if (bestMime === 'image/jpeg' || bestMime === 'image/webp') {
+        onProgress?.('Boosting image quality to meet minimum size…', 82);
+        const dims = exactDims
+          ? { width: options.targetWidth!, height: options.targetHeight! }
+          : { width: bestW, height: bestH };
+        const canvas = drawResized(bitmap, dims.width, dims.height, bestMime === 'image/jpeg', exactDims);
+        const maxAllow = maxBytes !== undefined ? safeTargetBytes(maxBytes) : undefined;
+        const boosted = await canvasToUint8(canvas, bestMime, 1.0);
+        if (maxAllow === undefined || boosted.length <= maxAllow) {
+          if (boosted.length > bestBytes.length) {
+            bestBytes = boosted;
+            bestQuality = 1.0;
+          }
+        } else {
+          const res = await binarySearchQuality(canvas, bestMime, maxAllow, bestQuality, 1.0, 6);
+          if (res.bytes.length > bestBytes.length) {
+            bestBytes = res.bytes;
+            bestQuality = res.quality;
+          }
+        }
+      }
+
+      if (bestBytes.length < minBytes) {
+        onProgress?.('Padding file metadata to meet minimum size…', 92);
+        const nextPadded = padImageBytes(bestBytes, bestMime, targetBoost);
+        if (nextPadded.length > bestBytes.length) {
+          bestBytes = nextPadded;
+          padded = true;
         }
       }
     }
@@ -361,10 +373,12 @@ export async function compressImage(
     if (
       !formatForced &&
       !resizeNeeded &&
+      !padded &&
+      (minBytes === undefined || inputBytes.length >= minBytes) &&
       bestBytes.length >= inputBytes.length &&
       (maxBytes === undefined || inputBytes.length <= maxBytes)
     ) {
-      onProgress?.('Original is already smaller — keeping original.', 100);
+      onProgress?.('Original is already smaller - keeping original.', 100);
       return {
         name: meta.name,
         mime: meta.mime,
@@ -384,7 +398,11 @@ export async function compressImage(
     if (bestMime !== meta.mime) parts.push(`→${bestMime.replace('image/', '').toUpperCase()}`);
     if (bestW !== origW || bestH !== origH) parts.push(`${bestW}×${bestH}px`);
     if (bestMime !== 'image/png') parts.push(`q${Math.round(bestQuality * 100)}`);
+    if (padded) parts.push('padded');
     const strategy = `canvas(${parts.join(', ') || 'lossless'})`;
+    const meetsMin = minBytes === undefined || bestBytes.length >= minBytes;
+    const meetsMax = maxBytes === undefined || bestBytes.length <= maxBytes;
+    metLimit = meetsMin && meetsMax;
 
     onProgress?.('Done', 100);
     return {
@@ -396,11 +414,13 @@ export async function compressImage(
       height: bestH,
       strategy,
       metLimit,
-      warning: !metLimit && maxBytes !== undefined
-        ? `Reached minimum practical quality; still above target limit.`
-        : minBytes !== undefined && bestBytes.length < minBytes
-          ? `Compressed file fell below the minimum size requirement.`
-          : undefined,
+      warning: !meetsMax && maxBytes !== undefined
+        ? 'Reached minimum practical quality; still above target limit.'
+        : !meetsMin && minBytes !== undefined
+          ? 'Could not raise file size to the required minimum.'
+          : padded
+            ? 'Adjusted locally using spec-valid metadata padding to meet the minimum size.'
+            : undefined,
       bytes: bestBytes,
     };
   } finally {

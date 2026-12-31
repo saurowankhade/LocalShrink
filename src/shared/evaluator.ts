@@ -157,9 +157,17 @@ export function evaluateFile(file: FileLike, constraint: FileConstraint): Evalua
     reasons.push(`size (${formatBytes(file.size)} > ${formatBytes(constraint.maxBytes)})`);
   }
 
-  // Check min size (never compress if already under min!)
+  // Check min size: boost spec-valid size for PDF/JPG/PNG/WebP; warn only for unsupported types
   const underMin = constraint.minBytes !== undefined && file.size < constraint.minBytes;
   if (underMin && !overMax && !needsResize && formatAllowed && constraint.minBytes !== undefined) {
+    if (isPdfMime(mime) || COMPRESSIBLE_IMAGE_MIMES.has(mime)) {
+      return {
+        action: 'boost',
+        reasons: [`size (${formatBytes(file.size)} < ${formatBytes(constraint.minBytes)} min)`],
+        needsResize: false,
+        message: `Increasing file size locally to meet the ${formatBytes(constraint.minBytes)} minimum.`,
+      };
+    }
     return {
       action: 'warn-under-min',
       reasons: [`size (${formatBytes(file.size)} < ${formatBytes(constraint.minBytes)})`],
