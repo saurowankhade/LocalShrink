@@ -41,6 +41,8 @@ function revokePreview(entry: TrackedInput) {
 
 const tracked = new Map<HTMLInputElement, TrackedInput>();
 const bypassNextChange = new WeakSet<HTMLInputElement>();
+const bypassNextInput = new WeakSet<HTMLInputElement>();
+const interceptingInputs = new WeakSet<HTMLInputElement>();
 
 let siteEnabled = true;
 let allowPdfRasterize = true;
@@ -177,6 +179,7 @@ function replaceInputFiles(input: HTMLInputElement, files: File[]) {
   for (const f of files) {
     dt.items.add(f);
   }
+  bypassNextInput.add(input);
   bypassNextChange.add(input);
   input.files = dt.files;
   input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -184,6 +187,7 @@ function replaceInputFiles(input: HTMLInputElement, files: File[]) {
 }
 
 function redispatchChangeEvent(input: HTMLInputElement) {
+  bypassNextInput.add(input);
   bypassNextChange.add(input);
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -421,6 +425,7 @@ async function processSelectedFiles(
       canManualCompress: true,
     });
   } finally {
+    interceptingInputs.delete(input);
     entry.busy = false;
   }
 }
@@ -575,8 +580,53 @@ async function syncSettingsAndScan() {
   scanDom();
 }
 
-// Capture-phase listener: intercepts before host-page validators see an oversized file!
-document.addEventListener(
+// Capture-phase listeners registered on `window` at `document_start`:
+// fires BEFORE any page script listener (window capture, document capture, inline onchange, or bubble),
+// so oversized files are intercepted, compressed, and swapped BEFORE a portal can trigger alert() or clear input.value!
+window.addEventListener(
+  'input',
+  (event) => {
+    if (!siteEnabled) return;
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement) || target.type !== 'file') return;
+    if (bypassNextInput.has(target)) {
+      bypassNextInput.delete(target);
+      return;
+    }
+    if (interceptingInputs.has(target)) {
+      event.stopImmediatePropagation();
+      event.stopPropagation();
+      return;
+    }
+    const files = target.files ? Array.from(target.files) : [];
+    if (files.length === 0) return;
+
+    attachInput(target);
+    const entry = tracked.get(target);
+    if (!entry) return;
+    entry.constraint = detectConstraintForInput(target, hostOverrides[entry.key]);
+
+    const hasImages = files.some((f) => isImageMime(normalizeMime(f)));
+    const needsDimCheck =
+      entry.constraint.exactWidth !== undefined ||
+      entry.constraint.exactHeight !== undefined ||
+      entry.constraint.maxWidth !== undefined ||
+      entry.constraint.maxHeight !== undefined;
+    const maybeNeedsWork =
+      (hasImages && needsDimCheck) ||
+      files.some(
+        (f) => evaluateFile({ name: f.name, type: f.type, size: f.size }, entry.constraint).action === 'compress',
+      );
+    if (maybeNeedsWork) {
+      // Hold back premature `input` alerts; `change` right after will compress and re-dispatch both events.
+      event.stopImmediatePropagation();
+      event.stopPropagation();
+    }
+  },
+  true,
+);
+
+window.addEventListener(
   'change',
   (event) => {
     if (!siteEnabled) return;
@@ -637,7 +687,7 @@ document.addEventListener(
             {
               tone: 'pass',
               constraint: entry.constraint,
-              title: 'Already meets limit — untouched',
+              title: 'Already meets limit - untouched',
               detail: `${files[0].name} (${formatBytes(files[0].size)}) passed through.`,
               canUndo: false,
               canManualCompress: true,
@@ -656,8 +706,10 @@ document.addEventListener(
       }
     }
 
-    // Intercept while we check image dimensions / run local compression
+    // Intercept BEFORE page validators can alert() or clear input.value
+    interceptingInputs.add(target);
     event.stopImmediatePropagation();
+    event.stopPropagation();
     processSelectedFiles(entry, false, true);
   },
   true,
@@ -694,16 +746,23 @@ chrome.runtime.onMessage.addListener((message: ContentRequest, _sender, sendResp
 
 // Watch dynamically added file inputs (SPAs, multi-step government forms)
 let scanTimer: number | null = null;
-const observer = new MutationObserver(() => {
-  if (scanTimer !== null) return;
-  scanTimer = window.setTimeout(() => {
-    scanTimer = null;
-    scanDom();
-  }, 250);
-});
-observer.observe(document.documentElement, { childList: true, subtree: true });
+let observerStarted = false;
+function startDomIntegration() {
+  if (!observerStarted && document.documentElement) {
+    observerStarted = true;
+    const observer = new MutationObserver(() => {
+      if (scanTimer !== null) return;
+      scanTimer = window.setTimeout(() => {
+        scanTimer = null;
+        scanDom();
+      }, 250);
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
+  syncSettingsAndScan();
+}
 
-// Keep floating badges anchored on scroll / resize
+// Keep floating cards / fixed pills anchored on scroll / resize
 const repositionAll = () => {
   for (const entry of tracked.values()) {
     entry.overlay.schedulePositionUpdate();
@@ -712,4 +771,8 @@ const repositionAll = () => {
 window.addEventListener('scroll', repositionAll, { passive: true, capture: true });
 window.addEventListener('resize', repositionAll, { passive: true });
 
-syncSettingsAndScan();
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', startDomIntegration, { once: true });
+} else {
+  startDomIntegration();
+}

@@ -121,6 +121,8 @@ function collectContextScopes(input: HTMLInputElement): string[] {
   const siblingTexts: string[] = [];
   for (const sib of [input.nextElementSibling, input.previousElementSibling]) {
     if (!sib) continue;
+    // Skip LocalShrink's own injected pill host
+    if (sib.hasAttribute('data-localshrink-host')) continue;
     // Don't pull text from a sibling that contains another file input
     if (sib.querySelector('input[type="file"]')) continue;
     const t = readText(sib);
@@ -163,13 +165,27 @@ export function detectConstraintForInput(
 
   for (const scopeText of scopes) {
     const parsed = parseSizeConstraints(scopeText, accept, attrMaxBytes);
-    if (merged.maxBytes === undefined && parsed.maxBytes !== undefined) {
+    if (
+      merged.maxBytes === undefined &&
+      parsed.maxBytes !== undefined &&
+      (merged.minBytes === undefined || parsed.maxBytes > merged.minBytes)
+    ) {
       merged.maxBytes = parsed.maxBytes;
-      merged.minBytes = merged.minBytes ?? parsed.minBytes;
+      if (
+        merged.minBytes === undefined &&
+        parsed.minBytes !== undefined &&
+        parsed.minBytes < parsed.maxBytes
+      ) {
+        merged.minBytes = parsed.minBytes;
+      }
       merged.sourceText = parsed.sourceText;
       merged.confidence = parsed.confidence;
       merged.source = 'dom';
-    } else if (merged.minBytes === undefined && parsed.minBytes !== undefined) {
+    } else if (
+      merged.minBytes === undefined &&
+      parsed.minBytes !== undefined &&
+      (merged.maxBytes === undefined || parsed.minBytes < merged.maxBytes)
+    ) {
       merged.minBytes = parsed.minBytes;
       merged.source = 'dom';
       if (merged.confidence === 'low') merged.confidence = parsed.confidence;

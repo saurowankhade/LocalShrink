@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LocalShrink Multi-Input and Alert Validator Test</title>
+    <style>
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+        max-width: 920px;
+        margin: 24px auto;
+        padding: 0 16px 60px;
+        color: #0f172a;
+        background: #f8fafc;
+      }
+      h1 { font-size: 20px; margin: 0 0 6px; }
+      h2 { font-size: 15px; margin: 24px 0 10px; color: #334155; }
+      p.sub { color: #64748b; font-size: 13px; margin: 0 0 16px; }
+      .panel {
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 16px;
+        box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
+      }
+      /* Section 1: Tight vertical column (most common overlap bug) */
+      .tight-col {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-width: 420px;
+      }
+      .tight-col label {
+        font-size: 12px;
+        font-weight: 600;
+        margin-top: 4px;
+      }
+      /* Section 2: Full-width vertical column */
+      .full-col {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .full-col input[type="file"] {
+        width: 100%;
+        padding: 6px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        background: #f8fafc;
+      }
+      /* Section 3: CSS Grid */
+      .grid-two {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+      }
+      .grid-card {
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        padding: 12px;
+        background: #f8fafc;
+      }
+      .grid-card label {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        margin-bottom: 4px;
+      }
+      .hint {
+        display: block;
+        color: #64748b;
+        font-size: 11px;
+        margin-bottom: 6px;
+      }
+      /* Section 4: Table layout */
+      table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+      th, td {
+        border: 1px solid #cbd5e1;
+        padding: 10px 12px;
+        text-align: left;
+        font-size: 12px;
+      }
+      th { background: #e2e8f0; }
+      /* Section 5: Hidden input with custom button */
+      .hidden-input { display: none; }
+      .upload-btn {
+        display: inline-block;
+        padding: 7px 12px;
+        background: #0f766e;
+        color: #fff;
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .log {
+        margin-top: 18px;
+        padding: 12px;
+        background: #0f172a;
+        color: #e2e8f0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        border-radius: 8px;
+        white-space: pre-wrap;
+      }
+      .alert-banner {
+        display: none;
+        margin-top: 8px;
+        padding: 8px 10px;
+        border-radius: 6px;
+        background: #fee2e2;
+        color: #991b1b;
+        font-size: 12px;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>LocalShrink Multi-Input Layout and Alert Test Page</h1>
+    <p class="sub">
+      Local test fixture covering stacked single-column uploads, full-width inputs, CSS grid cards, table rows,
+      hidden inputs, and strict synchronous size-alert validators.
+    </p>
+
+    <h2>1. Tight single-column stacked inputs (6px gap)</h2>
+    <div class="panel">
+      <div class="tight-col">
+        <label for="col-photo">Passport Photo (20 KB to 50 KB, JPG, 200x230 px)</label>
+        <input type="file" id="col-photo" accept=".jpg,.jpeg" />
+
+        <label for="col-sign">Signature (10 KB to 20 KB, JPG, 140x60 px)</label>
+        <input type="file" id="col-sign" accept=".jpg,.jpeg" />
+
+        <label for="col-id">ID Proof (PDF only, max 200 KB)</label>
+        <input type="file" id="col-id" accept="application/pdf" />
+
+        <label for="col-cert">Certificate (PDF only, up to 300 KB)</label>
+        <input type="file" id="col-cert" accept=".pdf" />
+
+        <label for="col-other">Optional Attachment</label>
+        <input type="file" id="col-other" />
+      </div>
+    </div>
+
+    <h2>2. Full-width stacked inputs (bare adjacent block style)</h2>
+    <div class="panel">
+      <div class="full-col">
+        <input type="file" id="fw-1" aria-label="Full width PDF max 150 KB" accept=".pdf" title="PDF max 150 KB" />
+        <input type="file" id="fw-2" aria-label="Full width JPG max 80 KB" accept=".jpg" title="JPG max 80 KB" />
+        <input type="file" id="fw-3" aria-label="Full width PNG max 100 KB" accept=".png" title="PNG max 100 KB" />
+      </div>
+    </div>
+
+    <h2>3. CSS Grid two-column cards</h2>
+    <div class="panel">
+      <div class="grid-two">
+        <div class="grid-card">
+          <label for="grid-front">Aadhaar Front</label>
+          <span class="hint">JPG/JPEG, max 100 KB</span>
+          <input type="file" id="grid-front" accept=".jpg,.jpeg" />
+        </div>
+        <div class="grid-card">
+          <label for="grid-back">Aadhaar Back</label>
+          <span class="hint">JPG/JPEG, max 100 KB</span>
+          <input type="file" id="grid-back" accept=".jpg,.jpeg" />
+        </div>
+      </div>
+    </div>
+
+    <h2>4. Synchronous alert() validator (fires before compress if interception fails)</h2>
+    <div class="panel">
+      <label for="alert-pdf"><strong>Strict Portal PDF (PDF only, max 200 KB)</strong></label>
+      <span class="hint">Has both window capture change listener AND inline onchange that alerts and clears input.value if size &gt; 200 KB.</span>
+      <input type="file" id="alert-pdf" accept="application/pdf" onchange="strictInlineCheck(this, 200 * 1024)" />
+      <div class="alert-banner" id="alert-banner"></div>
+    </div>
+
+    <h2>5. Classic government table + hidden styled button</h2>
+    <div class="panel">
+      <table>
+        <thead>
+          <tr><th>Document</th><th>Upload</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Marksheet</strong><span class="hint">PDF only, max 250 KB</span></td>
+            <td><input type="file" id="tbl-pdf" accept=".pdf" /></td>
+          </tr>
+          <tr>
+            <td><strong>Thumbprint</strong><span class="hint">JPG only, 10 KB to 30 KB</span></td>
+            <td>
+              <input type="file" id="hidden-thumb" class="hidden-input" accept=".jpg,.jpeg" />
+              <label for="hidden-thumb" class="upload-btn">Choose Thumbprint</label>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>6. Minimum-size alert() validator (fires if file is smaller than required)</h2>
+    <div class="panel">
+      <label for="alert-min-photo"><strong>Minimum Size Photo (JPG only, 20 KB to 50 KB)</strong></label>
+      <span class="hint">Triggers a portal alert() and clears input.value if the selected file is below 20 KB. LocalShrink warns without compressing further.</span>
+      <input type="file" id="alert-min-photo" accept=".jpg,.jpeg" onchange="strictMinInlineCheck(this, 20 * 1024, 50 * 1024)" />
+      <div style="margin-top: 10px;">
+        <button type="button" id="download-tiny-jpg" class="upload-btn" style="border: none; background: #475569;">Download tiny test JPG (~3 KB)</button>
+      </div>
+      <div class="alert-banner" id="alert-min-banner"></div>
+    </div>
+
+    <div class="log" id="event-log">Events log:</div>
+
+    <script>
+      window.__alerts = [];
+      window.__changeEvents = [];
+      const banner = document.getElementById('alert-banner');
+      const minBanner = document.getElementById('alert-min-banner');
+      const logEl = document.getElementById('event-log');
+
+      function writeLog() {
+        logEl.textContent =
+          'Alerts triggered: ' + window.__alerts.length + '\n' +
+          'Change events:\n' + JSON.stringify(window.__changeEvents, null, 2);
+      }
+
+      // Simulates a government portal validator registered in window capture phase
+      window.addEventListener('change', (e) => {
+        const el = e.target;
+        if (!el || el.type !== 'file') return;
+        const files = Array.from(el.files || []);
+        window.__changeEvents.push({
+          id: el.id,
+          files: files.map(f => ({ name: f.name, type: f.type, size: f.size }))
+        });
+        if (el.id === 'alert-pdf' && files[0] && files[0].size > 200 * 1024) {
+          const msg = 'PORTAL ALERT: File size ' + files[0].size + ' exceeds 200 KB limit!';
+          window.__alerts.push(msg);
+          banner.textContent = msg;
+          banner.style.display = 'block';
+          el.value = '';
+          alert(msg);
+        }
+        if (el.id === 'alert-min-photo' && files[0]) {
+          if (files[0].size < 20 * 1024) {
+            const msg = 'MIN SIZE ALERT: File size ' + files[0].size + ' bytes is below the 20 KB minimum!';
+            window.__alerts.push(msg);
+            minBanner.textContent = msg;
+            minBanner.style.display = 'block';
+            el.value = '';
+            alert(msg);
+          } else if (files[0].size > 50 * 1024) {
+            const msg = 'MAX SIZE ALERT: File size ' + files[0].size + ' bytes exceeds the 50 KB maximum!';
+            window.__alerts.push(msg);
+            minBanner.textContent = msg;
+            minBanner.style.display = 'block';
+            el.value = '';
+            alert(msg);
+          } else {
+            minBanner.style.display = 'none';
+          }
+        }
+        writeLog();
+      }, true);
+
+      function strictInlineCheck(el, maxBytes) {
+        const f = el.files && el.files[0];
+        if (!f) return;
+        if (f.size > maxBytes) {
+          const msg = 'INLINE ALERT: File size ' + f.size + ' exceeds ' + maxBytes + ' bytes!';
+          window.__alerts.push(msg);
+          banner.textContent = msg;
+          banner.style.display = 'block';
+          el.value = '';
+          alert(msg);
+          writeLog();
+        }
+      }
+
+      function strictMinInlineCheck(el, minBytes, maxBytes) {
+        const f = el.files && el.files[0];
+        if (!f) return;
+        if (f.size < minBytes) {
+          const msg = 'INLINE MIN ALERT: File size ' + f.size + ' bytes is below ' + minBytes + ' bytes!';
+          window.__alerts.push(msg);
+          minBanner.textContent = msg;
+          minBanner.style.display = 'block';
+          el.value = '';
+          alert(msg);
+          writeLog();
+        } else if (f.size > maxBytes) {
+          const msg = 'INLINE MAX ALERT: File size ' + f.size + ' bytes exceeds ' + maxBytes + ' bytes!';
+          window.__alerts.push(msg);
+          minBanner.textContent = msg;
+          minBanner.style.display = 'block';
+          el.value = '';
+          alert(msg);
+          writeLog();
+        }
+      }
+
+      document.getElementById('download-tiny-jpg').addEventListener('click', () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 200;
+        canvas.height = 230;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#0f766e';
+        ctx.font = 'bold 18px Arial';
+        ctx.fillText('TINY JPG', 55, 115);
+        canvas.toBlob((blob) => {
+          if (!blob) return;
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'tiny_test_photo.jpg';
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+        }, 'image/jpeg', 0.4);
+      });
+    </script>
+  </body>
+</html>

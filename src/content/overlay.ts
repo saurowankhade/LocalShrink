@@ -28,116 +28,134 @@ export interface OverlayCallbacks {
 const STYLES = `
 :host {
   all: initial;
-  position: fixed;
-  z-index: 2147483640;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  max-width: 100%;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.35;
   color: #0f172a;
-  pointer-events: none;
+  box-sizing: border-box;
+  margin: 2px 0 2px 8px;
+}
+
+:host(.ls-stacked) {
+  display: flex;
+  align-self: flex-start;
+  margin: 4px 0 6px 0;
+}
+
+:host(.ls-fixed) {
+  position: fixed;
+  z-index: 2147483635;
+  margin: 0;
+  pointer-events: auto;
+}
+
+:host(.ls-hidden) {
+  display: none;
 }
 
 * {
   box-sizing: border-box;
 }
 
-.wrap {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  pointer-events: auto;
-  max-width: 310px;
-}
-
 .pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 9px;
+  gap: 5px;
+  padding: 3px 8px;
   border-radius: 999px;
   background: #ffffff;
   border: 1px solid #cbd5e1;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
   color: #0f172a;
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
   user-select: none;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
 }
 
 .pill:hover {
   border-color: #0f766e;
-  box-shadow: 0 3px 10px rgba(15, 118, 110, 0.14);
+  box-shadow: 0 2px 8px rgba(15, 118, 110, 0.16);
 }
 
 .pill.quiet {
-  opacity: 0.55;
-  padding: 3px 8px;
+  opacity: 0.72;
+  padding: 2px 7px;
 }
 
 .pill.quiet:hover {
   opacity: 1;
 }
 
-.dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #0d9488;
-  flex-shrink: 0;
+.pill.override {
+  border-color: #93c5fd;
+  background: #eff6ff;
 }
 
-.pill.override .dot {
-  background: #2563eb;
+.pill.working {
+  border-color: #5eead4;
+  background: #f0fdfa;
 }
 
-.pill.quiet .dot {
-  background: #94a3b8;
+.pill.warning {
+  border-color: #fcd34d;
+  background: #fffbeb;
 }
 
-.pill.working .dot {
-  background: #0d9488;
-  animation: pulse 0.9s infinite ease-in-out;
-}
-
-.pill.warning .dot {
-  background: #d97706;
-}
-
-.pill.error .dot {
-  background: #dc2626;
-}
-
-@keyframes pulse {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.4); opacity: 0.5; }
+.pill.error {
+  border-color: #fca5a5;
+  background: #fef2f2;
 }
 
 .brand {
   font-weight: 600;
   color: #0f766e;
   letter-spacing: -0.01em;
+  flex-shrink: 0;
 }
 
 .brand-icon {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   display: block;
   flex-shrink: 0;
 }
 
 .limit {
   color: #334155;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.floating-layer {
+  position: fixed;
+  z-index: 2147483640;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: auto;
+  max-width: min(304px, calc(100vw - 16px));
+}
+
+.floating-layer:empty {
+  display: none;
 }
 
 .card {
   width: 296px;
+  max-width: calc(100vw - 16px);
   background: #ffffff;
   border: 1px solid #cbd5e1;
   border-radius: 10px;
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -319,17 +337,31 @@ label.field input:focus {
 }
 `;
 
+const UNSAFE_INLINE_PARENTS = new Set(['HTML', 'HEAD', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'COLGROUP']);
+
+function rectsOverlap(a: DOMRect, b: DOMRect, pad = 2): boolean {
+  return !(
+    a.right + pad <= b.left ||
+    a.left - pad >= b.right ||
+    a.bottom + pad <= b.top ||
+    a.top - pad >= b.bottom
+  );
+}
+
 export class InputOverlay {
   private host: HTMLDivElement;
   private shadow: ShadowRoot;
-  private container: HTMLDivElement;
+  private pillEl: HTMLButtonElement | null = null;
+  private floatingLayer: HTMLDivElement;
   private anchor: HTMLElement;
   private state: OverlayState;
   private callbacks: OverlayCallbacks;
   private editorOpen = false;
+  private isFixedMode = false;
   private statusDismissTimer: number | null = null;
   private rafPending = false;
   private destroyed = false;
+  private onOutsidePointerDown: (e: PointerEvent) => void;
 
   constructor(anchor: HTMLElement, initial: OverlayState, callbacks: OverlayCallbacks) {
     this.anchor = anchor;
@@ -344,18 +376,105 @@ export class InputOverlay {
     style.textContent = STYLES;
     this.shadow.appendChild(style);
 
-    this.container = document.createElement('div');
-    this.container.className = 'wrap';
-    this.shadow.appendChild(this.container);
+    this.floatingLayer = document.createElement('div');
+    this.floatingLayer.className = 'floating-layer';
 
-    document.documentElement.appendChild(this.host);
+    this.onOutsidePointerDown = (e: PointerEvent) => {
+      if (!this.editorOpen || this.destroyed) return;
+      const path = e.composedPath();
+      if (!path.includes(this.host)) {
+        this.editorOpen = false;
+        this.render();
+        this.updatePosition();
+      }
+    };
+    document.addEventListener('pointerdown', this.onOutsidePointerDown, true);
+
+    this.mountHost();
     this.render();
     this.updatePosition();
   }
 
+  private getInsertionTarget(): HTMLElement {
+    // Avoid placing the pill inside a wrapping <label> so clicking the pill never opens the file picker
+    if (this.anchor.tagName === 'INPUT' && this.anchor.parentElement?.tagName === 'LABEL') {
+      return this.anchor.parentElement;
+    }
+    return this.anchor;
+  }
+
+  private mountHost() {
+    const target = this.getInsertionTarget();
+    const parent = target.parentElement;
+    const targetStyle = getComputedStyle(target);
+    const parentStyle = parent ? getComputedStyle(parent) : null;
+
+    const canInline =
+      Boolean(parent) &&
+      !UNSAFE_INLINE_PARENTS.has(parent!.tagName) &&
+      !parentStyle!.display.includes('grid') &&
+      targetStyle.position !== 'absolute' &&
+      targetStyle.position !== 'fixed';
+
+    if (canInline && parent) {
+      this.isFixedMode = false;
+      this.host.classList.remove('ls-fixed');
+      this.host.style.left = '';
+      this.host.style.top = '';
+      if (target.nextElementSibling !== this.host) {
+        target.insertAdjacentElement('afterend', this.host);
+      }
+
+      // Check whether the pill should stack cleanly beneath the input instead of beside it
+      const parentRect = parent.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const isColFlex =
+        parentStyle!.display.includes('flex') && parentStyle!.flexDirection.startsWith('column');
+      const tightWidth =
+        targetRect.width > 0 && parentRect.width > 0 && parentRect.right - targetRect.right < 150;
+      if (isColFlex || tightWidth || targetStyle.display === 'block') {
+        this.host.classList.add('ls-stacked');
+      } else {
+        this.host.classList.remove('ls-stacked');
+      }
+    } else {
+      this.isFixedMode = true;
+      this.host.classList.remove('ls-stacked');
+      this.host.classList.add('ls-fixed');
+      if (this.host.parentElement !== document.documentElement) {
+        document.documentElement.appendChild(this.host);
+      }
+    }
+  }
+
   setAnchor(anchor: HTMLElement) {
+    const changed = this.anchor !== anchor;
     this.anchor = anchor;
+    if (changed || !this.host.isConnected) {
+      this.mountHost();
+    } else if (!this.isFixedMode) {
+      this.updateInlineFlowClass();
+    }
     this.updatePosition();
+  }
+
+  private updateInlineFlowClass() {
+    const target = this.getInsertionTarget();
+    const parent = target.parentElement;
+    if (!parent) return;
+    const parentStyle = getComputedStyle(parent);
+    const targetStyle = getComputedStyle(target);
+    const parentRect = parent.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const isColFlex =
+      parentStyle.display.includes('flex') && parentStyle.flexDirection.startsWith('column');
+    const tightWidth =
+      targetRect.width > 0 && parentRect.width > 0 && parentRect.right - targetRect.right < 150;
+    if (isColFlex || tightWidth || targetStyle.display === 'block') {
+      this.host.classList.add('ls-stacked');
+    } else {
+      this.host.classList.remove('ls-stacked');
+    }
   }
 
   update(patch: Partial<OverlayState>, autoDismissMs?: number) {
@@ -370,11 +489,10 @@ export class InputOverlay {
 
     if (autoDismissMs && autoDismissMs > 0) {
       this.statusDismissTimer = window.setTimeout(() => {
-        if (!this.destroyed && (this.state.tone === 'pass' || this.state.tone === 'success')) {
-          if (this.state.tone === 'pass') {
-            this.state = { ...this.state, tone: 'idle', title: undefined, detail: undefined };
-            this.render();
-          }
+        if (!this.destroyed && this.state.tone === 'pass') {
+          this.state = { ...this.state, tone: 'idle', title: undefined, detail: undefined };
+          this.render();
+          this.updatePosition();
         }
       }, autoDismissMs);
     }
@@ -385,47 +503,127 @@ export class InputOverlay {
     this.rafPending = true;
     requestAnimationFrame(() => {
       this.rafPending = false;
+      if (!this.isFixedMode) {
+        this.updateInlineFlowClass();
+      }
       this.updatePosition();
     });
+  }
+
+  private findSafeFixedPillCoords(rect: DOMRect, pillW: number, pillH: number): { left: number; top: number } {
+    const margin = 8;
+    const otherRects: DOMRect[] = [];
+    document.querySelectorAll<HTMLInputElement>('input[type="file"]').forEach((el) => {
+      if (el === this.anchor || !el.isConnected) return;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) otherRects.push(r);
+    });
+
+    const candidates: Array<{ left: number; top: number }> = [
+      // 1. Right side, vertically centered (never covers inputs stacked below!)
+      { left: rect.right + 8, top: rect.top + (rect.height - pillH) / 2 },
+      // 2. Top-right corner just above the anchor
+      { left: Math.max(margin, rect.right - pillW), top: rect.top - pillH - 4 },
+      // 3. Top-left just above the anchor
+      { left: rect.left, top: rect.top - pillH - 4 },
+      // 4. Below anchor (last resort only when nothing sits below)
+      { left: rect.left, top: rect.bottom + 4 },
+    ];
+
+    for (const c of candidates) {
+      const clampedLeft = Math.min(Math.max(margin, c.left), Math.max(margin, window.innerWidth - pillW - margin));
+      const clampedTop = Math.min(Math.max(margin, c.top), Math.max(margin, window.innerHeight - pillH - margin));
+      const box = new DOMRect(clampedLeft, clampedTop, pillW, pillH);
+      const hitsOther = otherRects.some((r) => rectsOverlap(box, r));
+      if (!hitsOther) {
+        return { left: clampedLeft, top: clampedTop };
+      }
+    }
+
+    return {
+      left: Math.min(Math.max(margin, rect.right - pillW), Math.max(margin, window.innerWidth - pillW - margin)),
+      top: Math.max(margin, rect.top - pillH - 4),
+    };
   }
 
   private updatePosition() {
     if (this.destroyed) return;
     if (!this.anchor.isConnected) {
-      this.host.style.display = 'none';
+      this.host.classList.add('ls-hidden');
+      this.floatingLayer.style.display = 'none';
       return;
     }
+
     const rect = this.anchor.getBoundingClientRect();
-    const inViewport =
-      rect.width > 0 &&
-      rect.height > 0 &&
-      rect.bottom > -20 &&
-      rect.top < window.innerHeight + 20 &&
-      rect.right > -20 &&
-      rect.left < window.innerWidth + 20;
-
-    if (!inViewport) {
-      this.host.style.display = 'none';
+    const visible = rect.width > 0 && rect.height > 0;
+    if (!visible) {
+      this.host.classList.add('ls-hidden');
+      this.floatingLayer.style.display = 'none';
       return;
     }
 
-    this.host.style.display = 'block';
-    const maxLeft = Math.max(8, window.innerWidth - 310);
-    const left = Math.min(Math.max(8, rect.left), maxLeft);
-    // Position just underneath the anchor (or above if near bottom viewport edge)
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const top = spaceBelow >= 44 ? rect.bottom + 4 : Math.max(8, rect.top - 30);
-    this.host.style.left = `${Math.round(left)}px`;
-    this.host.style.top = `${Math.round(top)}px`;
+    this.host.classList.remove('ls-hidden');
+
+    if (this.isFixedMode) {
+      const inViewport =
+        rect.bottom > -20 &&
+        rect.top < window.innerHeight + 20 &&
+        rect.right > -20 &&
+        rect.left < window.innerWidth + 20;
+      if (!inViewport) {
+        this.host.classList.add('ls-hidden');
+        this.floatingLayer.style.display = 'none';
+        return;
+      }
+      const pillRect = this.pillEl?.getBoundingClientRect();
+      const pillW = pillRect?.width || 160;
+      const pillH = pillRect?.height || 24;
+      const pos = this.findSafeFixedPillCoords(rect, pillW, pillH);
+      this.host.style.left = `${Math.round(pos.left)}px`;
+      this.host.style.top = `${Math.round(pos.top)}px`;
+    }
+
+    // Position the floating status/editor card relative to the pill so it never shifts layout
+    if (this.floatingLayer.childElementCount === 0) {
+      this.floatingLayer.style.display = 'none';
+      return;
+    }
+
+    this.floatingLayer.style.display = 'flex';
+    const anchorPillRect = (this.pillEl || this.host).getBoundingClientRect();
+    const cardW = Math.min(300, window.innerWidth - 16);
+    const layerRect = this.floatingLayer.getBoundingClientRect();
+    const cardH = layerRect.height || 140;
+    const margin = 8;
+
+    let left = anchorPillRect.left;
+    let top = anchorPillRect.bottom + 6;
+
+    // Prefer opening to the right of the pill when horizontal room exists (keeps column below clear!)
+    if (window.innerWidth - anchorPillRect.right >= cardW + 16) {
+      left = anchorPillRect.right + 8;
+      top = Math.min(Math.max(margin, anchorPillRect.top), Math.max(margin, window.innerHeight - cardH - margin));
+    } else {
+      left = Math.min(Math.max(margin, left), Math.max(margin, window.innerWidth - cardW - margin));
+      if (top + cardH > window.innerHeight - margin) {
+        top = Math.max(margin, anchorPillRect.top - cardH - 6);
+      }
+    }
+
+    this.floatingLayer.style.left = `${Math.round(left)}px`;
+    this.floatingLayer.style.top = `${Math.round(top)}px`;
   }
 
   private render() {
-    this.container.innerHTML = '';
+    // Keep <style> and replace only pill + floating layer content
+    while (this.shadow.childNodes.length > 1) {
+      this.shadow.removeChild(this.shadow.lastChild!);
+    }
+    this.floatingLayer.innerHTML = '';
 
     const c = this.state.constraint;
     const hasRule = c.source !== 'none';
 
-    // Pill button (always lets user inspect/edit limits)
     const pill = document.createElement('button');
     pill.type = 'button';
     const pillClasses = ['pill'];
@@ -436,7 +634,7 @@ export class InputOverlay {
     if (this.state.tone === 'error') pillClasses.push('error');
     pill.className = pillClasses.join(' ');
     pill.setAttribute('data-sc-pill', '1');
-    pill.title = 'LocalShrink — Click to adjust upload limit or compress manually';
+    pill.title = 'LocalShrink - Click to adjust upload limit or compress manually';
 
     const iconWrap = document.createElement('span');
     iconWrap.innerHTML =
@@ -456,7 +654,7 @@ export class InputOverlay {
     const limit = document.createElement('span');
     limit.className = 'limit';
     if (this.state.tone === 'working') {
-      limit.textContent = this.state.stage || 'Compressing…';
+      limit.textContent = this.state.stage || 'Compressing...';
     } else if (hasRule) {
       limit.textContent = describeConstraint(c);
     } else {
@@ -472,7 +670,8 @@ export class InputOverlay {
       this.updatePosition();
     });
 
-    this.container.appendChild(pill);
+    this.pillEl = pill;
+    this.shadow.appendChild(pill);
 
     // Status card (when active)
     if (this.state.tone !== 'idle') {
@@ -499,7 +698,7 @@ export class InputOverlay {
       title.className = 'title';
       title.textContent =
         this.state.title ||
-        (this.state.tone === 'working' ? this.state.stage || 'Compressing locally…' : '');
+        (this.state.tone === 'working' ? this.state.stage || 'Compressing locally...' : '');
       textWrap.appendChild(title);
 
       if (this.state.detail) {
@@ -529,6 +728,7 @@ export class InputOverlay {
             warning: undefined,
           };
           this.render();
+          this.updatePosition();
         });
         head.appendChild(closeBtn);
       }
@@ -583,13 +783,14 @@ export class InputOverlay {
         card.appendChild(actions);
       }
 
-      this.container.appendChild(card);
+      this.floatingLayer.appendChild(card);
     }
 
-    // Override editor popover
     if (this.editorOpen) {
-      this.container.appendChild(this.buildEditorCard());
+      this.floatingLayer.appendChild(this.buildEditorCard());
     }
+
+    this.shadow.appendChild(this.floatingLayer);
   }
 
   private buildEditorCard(): HTMLDivElement {
@@ -612,6 +813,7 @@ export class InputOverlay {
       e.stopPropagation();
       this.editorOpen = false;
       this.render();
+      this.updatePosition();
     });
     head.append(title, closeBtn);
     card.appendChild(head);
@@ -630,6 +832,7 @@ export class InputOverlay {
         this.callbacks.onSaveOverride(preset.override);
         this.editorOpen = false;
         this.render();
+        this.updatePosition();
       });
       presets.appendChild(chip);
     }
@@ -694,6 +897,7 @@ export class InputOverlay {
       });
       this.editorOpen = false;
       this.render();
+      this.updatePosition();
     });
     actions.appendChild(saveBtn);
 
@@ -722,6 +926,7 @@ export class InputOverlay {
         this.callbacks.onClearOverride();
         this.editorOpen = false;
         this.render();
+        this.updatePosition();
       });
       actions.appendChild(clearBtn);
     }
@@ -745,6 +950,7 @@ export class InputOverlay {
 
   destroy() {
     this.destroyed = true;
+    document.removeEventListener('pointerdown', this.onOutsidePointerDown, true);
     if (this.statusDismissTimer !== null) {
       window.clearTimeout(this.statusDismissTimer);
     }
@@ -753,5 +959,5 @@ export class InputOverlay {
 }
 
 export function formatSuccessSummary(original: number, compressed: number): string {
-  return `${formatBytes(original)} → ${formatBytes(compressed)} (${formatSavings(original, compressed)})`;
+  return `${formatBytes(original)} -> ${formatBytes(compressed)} (${formatSavings(original, compressed)})`;
 }

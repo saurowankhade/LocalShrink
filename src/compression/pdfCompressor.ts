@@ -267,63 +267,135 @@ async function tier1OptimizePdf(
     };
   }
 
-  const ladder = [
-    { maxDim: 2200, quality: 0.78 },
-    { maxDim: 1650, quality: 0.65 },
-    { maxDim: 1240, quality: 0.52 },
-    { maxDim: 960, quality: 0.4 },
-    { maxDim: 760, quality: 0.34 },
-    { maxDim: 600, quality: 0.28 },
-  ];
-
-  // Track best bytes per image so we only ever replace with strictly smaller output
+  // Stage 1A: Image quality FIRST at original resolution (keeps text & vectors 100% crisp and selectable)
+  // Stage 1B: Gentle embedded-image downscaling with readable quality floor (still keeps text untouched)
+  // Binary-search quality at each maxDim step so we land at the HIGHEST quality that fits under ceiling!
   const bestByRef = new Map<PDFRef, { bytes: Uint8Array; width: number; height: number }>();
   let bestDocBytes = stage0Bytes;
   let lastReplacedCount = 0;
 
-  for (let stepIdx = 0; stepIdx < ladder.length; stepIdx++) {
-    const step = ladder[stepIdx];
-    onProgress?.(
-      `Recompressing ${candidates.length} embedded image${candidates.length === 1 ? '' : 's'}…`,
-      22 + stepIdx * 12,
-    );
-
-    let replacedThisStep = 0;
+  const applyStep = async (maxDim: number, quality: number) => {
+    const stepBest = new Map(bestByRef);
+    const updates: Array<{ ref: PDFRef; encoded: { bytes: Uint8Array; width: number; height: number } }> = [];
     for (const c of candidates) {
-      const encoded = await recompressCandidate(c, step.maxDim, step.quality);
+      const encoded = await recompressCandidate(c, maxDim, quality);
       if (!encoded) continue;
-      const currentLen = bestByRef.get(c.ref)?.bytes.length ?? c.originalBytes.length;
-      if (encoded.bytes.length < currentLen * 0.96) {
-        bestByRef.set(c.ref, encoded);
-        const rawStream = pdfDoc.context.lookup(c.ref);
-        if (rawStream instanceof PDFRawStream) {
-          const newDict = rawStream.dict.clone(pdfDoc.context);
-          newDict.set(PDFName.of('Width'), PDFNumber.of(encoded.width));
-          newDict.set(PDFName.of('Height'), PDFNumber.of(encoded.height));
-          newDict.set(PDFName.of('Length'), PDFNumber.of(encoded.bytes.length));
-          newDict.set(PDFName.of('BitsPerComponent'), PDFNumber.of(8));
-          newDict.set(PDFName.of('ColorSpace'), PDFName.of('DeviceRGB'));
-          newDict.set(PDFName.of('Filter'), PDFName.of('DCTDecode'));
-          pdfDoc.context.assign(c.ref, PDFRawStream.of(newDict, encoded.bytes));
-          replacedThisStep++;
-        }
+      // Only replace if strictly smaller than the original embedded image stream
+      if (encoded.bytes.length < c.originalBytes.length * 0.96) {
+        stepBest.set(c.ref, encoded);
+        updates.push({ ref: c.ref, encoded });
+      }
+    }
+    if (updates.length === 0) {
+      return { saved: stage0Bytes, replaced: 0, stepBest };
+    }
+
+    // Clone into a fresh load when comparing qualities so we never mutate/compound compression
+    const workDoc = await PDFDocument.load(inputBytes, {
+      ignoreEncryption: false,
+      updateMetadata: false,
+    });
+    workDoc.catalog.delete(PDFName.of('Metadata'));
+    let replaced = 0;
+    for (const { ref, encoded } of updates) {
+      const rawStream = workDoc.context.lookup(ref);
+      if (rawStream instanceof PDFRawStream) {
+        const newDict = rawStream.dict.clone(workDoc.context);
+        newDict.set(PDFName.of('Width'), PDFNumber.of(encoded.width));
+        newDict.set(PDFName.of('Height'), PDFNumber.of(encoded.height));
+        newDict.set(PDFName.of('Length'), PDFNumber.of(encoded.bytes.length));
+        newDict.set(PDFName.of('BitsPerComponent'), PDFNumber.of(8));
+        newDict.set(PDFName.of('ColorSpace'), PDFName.of('DeviceRGB'));
+        newDict.set(PDFName.of('Filter'), PDFName.of('DCTDecode'));
+        workDoc.context.assign(ref, PDFRawStream.of(newDict, encoded.bytes));
+        replaced++;
+      }
+    }
+    const saved = await workDoc.save({ useObjectStreams: true, addDefaultPage: false });
+    return { saved, replaced, stepBest };
+  };
+
+  // Scale stages: Infinity = original resolution (quality-only first!), then moderate downscales
+  const stages: Array<{ maxDim: number; minQ: number; maxQ: number; label: string }> = [
+    { maxDim: Infinity, minQ: 0.48, maxQ: 0.88, label: 'Optimizing embedded image quality' },
+    { maxDim: 2200, minQ: 0.48, maxQ: 0.82, label: 'Optimizing images (2200 px)' },
+    { maxDim: 1800, minQ: 0.46, maxQ: 0.78, label: 'Optimizing images (1800 px)' },
+    { maxDim: 1450, minQ: 0.44, maxQ: 0.74, label: 'Optimizing images (1450 px)' },
+    { maxDim: 1180, minQ: 0.42, maxQ: 0.70, label: 'Optimizing images (1180 px)' },
+    { maxDim: 960, minQ: 0.38, maxQ: 0.64, label: 'Optimizing images (960 px)' },
+  ];
+
+  // If no ceiling (manual optimize), just apply one gentle high-quality pass at original resolution
+  if (ceiling === undefined) {
+    onProgress?.('Optimizing embedded image quality (text preserved)…', 45);
+    const res = await applyStep(2200, 0.78);
+    if (res.replaced > 0 && res.saved.length < bestDocBytes.length) {
+      return {
+        bytes: res.saved,
+        imagesRecompressed: res.replaced,
+        strategy: `pdf-tier1-images(${res.replaced}, q78)`,
+      };
+    }
+    return {
+      bytes: bestDocBytes,
+      imagesRecompressed: 0,
+      strategy: 'pdf-object-streams',
+    };
+  }
+
+  for (let sIdx = 0; sIdx < stages.length; sIdx++) {
+    const st = stages[sIdx];
+    const basePct = 20 + Math.round((sIdx / stages.length) * 40);
+    onProgress?.(`${st.label} (text preserved)…`, basePct);
+
+    // Check lowest readable quality for this stage first; if it can't fit, move to next smaller stage
+    const lowRes = await applyStep(st.maxDim, st.minQ);
+    if (lowRes.saved.length < bestDocBytes.length) {
+      bestDocBytes = lowRes.saved;
+      lastReplacedCount = lowRes.replaced;
+      bestByRef.clear();
+      for (const [k, v] of lowRes.stepBest) bestByRef.set(k, v);
+    }
+
+    if (lowRes.saved.length > ceiling) {
+      continue;
+    }
+
+    // It fits at minQ! Check maxQ quickly first, otherwise binary search UP for maximum clarity.
+    const highRes = await applyStep(st.maxDim, st.maxQ);
+    if (highRes.saved.length <= ceiling) {
+      return {
+        bytes: highRes.saved,
+        imagesRecompressed: highRes.replaced,
+        strategy: `pdf-tier1-images(${highRes.replaced}, q${Math.round(st.maxQ * 100)}${Number.isFinite(st.maxDim) ? `, ${st.maxDim}px` : ''})`,
+      };
+    }
+
+    let lo = st.minQ;
+    let hi = st.maxQ;
+    let bestQ = st.minQ;
+    let bestStageBytes = lowRes.saved;
+    let bestStageCount = lowRes.replaced;
+
+    for (let iter = 0; iter < 5; iter++) {
+      const mid = (lo + hi) / 2;
+      if (hi - lo < 0.04) break;
+      const midRes = await applyStep(st.maxDim, mid);
+      if (midRes.saved.length <= ceiling) {
+        lo = mid;
+        bestQ = mid;
+        bestStageBytes = midRes.saved;
+        bestStageCount = midRes.replaced;
+      } else {
+        hi = mid;
       }
     }
 
-    if (replacedThisStep > 0) {
-      const saved = await pdfDoc.save({ useObjectStreams: true, addDefaultPage: false });
-      lastReplacedCount = bestByRef.size;
-      if (saved.length < bestDocBytes.length) {
-        bestDocBytes = saved;
-      }
-      if (ceiling !== undefined && bestDocBytes.length <= ceiling) {
-        return {
-          bytes: bestDocBytes,
-          imagesRecompressed: lastReplacedCount,
-          strategy: `pdf-tier1-images(${lastReplacedCount}, q${Math.round(step.quality * 100)})`,
-        };
-      }
-    }
+    return {
+      bytes: bestStageBytes,
+      imagesRecompressed: bestStageCount,
+      strategy: `pdf-tier1-images(${bestStageCount}, q${Math.round(bestQ * 100)}${Number.isFinite(st.maxDim) ? `, ${st.maxDim}px` : ''})`,
+    };
   }
 
   return {
@@ -424,7 +496,7 @@ async function tier2RasterizePdf(
     data: new Uint8Array(inputBytes),
     isEvalSupported: false,
     useSystemFonts: false,
-    disableFontFace: true,
+    disableFontFace: false,
     isOffscreenCanvasSupported: false,
     verbosity: 0,
   });
@@ -436,66 +508,105 @@ async function tier2RasterizePdf(
       throw new Error(`PDF has ${pages} pages (rasterize limit is 100 pages).`);
     }
 
-    // Choose readable ladder ordered highest → lowest quality.
-    // Skip ultra-high starting scale if per-page byte budget is very tight.
-    const budgetPerPage = ceiling ? ceiling / Math.max(1, pages) : 300 * 1024;
-    const attempts: Array<{ scale: number; quality: number }> = [
-      { scale: 1.5, quality: 0.78 },
-      { scale: 1.25, quality: 0.68 },
-      { scale: 1.1, quality: 0.58 },
-      { scale: 0.95, quality: 0.52 },
-      { scale: 0.85, quality: 0.45 },
-      { scale: 0.7, quality: 0.4 },
-      { scale: 0.58, quality: 0.34 },
-      { scale: 0.48, quality: 0.28 },
-    ].filter((a) => {
-      if (budgetPerPage < 18 * 1024 && a.scale > 0.95) return false;
-      if (budgetPerPage < 45 * 1024 && a.scale > 1.25) return false;
-      return true;
-    });
+    // Readability-first rasterization: try high DPI first, and at the highest DPI that fits
+    // at minimum readable quality, binary search quality upward so text stays as crisp as possible.
+    const scales = [
+      { scale: 2.0, minQ: 0.48, maxQ: 0.85 }, // 144 DPI
+      { scale: 1.75, minQ: 0.48, maxQ: 0.84 }, // 126 DPI
+      { scale: 1.5, minQ: 0.46, maxQ: 0.82 }, // 108 DPI
+      { scale: 1.3, minQ: 0.45, maxQ: 0.80 }, // 94 DPI
+      { scale: 1.15, minQ: 0.44, maxQ: 0.78 }, // 83 DPI
+      { scale: 1.0, minQ: 0.42, maxQ: 0.76 }, // 72 DPI
+      { scale: 0.85, minQ: 0.40, maxQ: 0.72 }, // 61 DPI
+    ];
 
-    if (attempts.length === 0) {
-      attempts.push({ scale: 0.48, quality: 0.28 });
+    if (ceiling === undefined) {
+      const { bytes } = await renderPdfAt(pdf, 1.5, 0.8, undefined, (p, total) => {
+        onProgress?.(`Rendering PDF page ${p}/${total} (108 dpi)...`, 65 + Math.round((p / total) * 30));
+      });
+      if (!bytes) throw new Error('Rasterization produced no output.');
+      return { bytes, pages, strategy: 'pdf-tier2-raster(108dpi, q80)' };
     }
 
     let bestBytes: Uint8Array | null = null;
-    let bestAttempt = attempts[attempts.length - 1];
+    let bestScale = 0.85;
+    let bestQ = 0.4;
 
-    for (let i = 0; i < attempts.length; i++) {
-      const a = attempts[i];
-      const basePct = 55 + Math.round((i / attempts.length) * 40);
-      const { bytes } = await renderPdfAt(pdf, a.scale, a.quality, ceiling, (p, total) => {
+    for (let i = 0; i < scales.length; i++) {
+      const s = scales[i];
+      const dpi = Math.round(s.scale * 72);
+      const basePct = 62 + Math.round((i / scales.length) * 30);
+
+      // Fast probe at minimum readable quality for this DPI
+      const lowAttempt = await renderPdfAt(pdf, s.scale, s.minQ, ceiling, (p, total) => {
         onProgress?.(
-          `Rasterizing PDF page ${p}/${total} (${Math.round(a.scale * 72)} dpi)…`,
-          Math.min(95, basePct + Math.round((p / total) * 4)),
+          `Compressing full PDF page ${p}/${total} (${dpi} dpi)...`,
+          Math.min(95, basePct + Math.round((p / total) * 3)),
         );
       });
 
-      if (!bytes) continue;
-      if (!bestBytes || bytes.length < bestBytes.length) {
-        bestBytes = bytes;
-        bestAttempt = a;
+      if (lowAttempt.bytes && (!bestBytes || lowAttempt.bytes.length < bestBytes.length)) {
+        bestBytes = lowAttempt.bytes;
+        bestScale = s.scale;
+        bestQ = s.minQ;
       }
-      if (ceiling === undefined || bytes.length <= ceiling) {
-        bestBytes = bytes;
-        bestAttempt = a;
-        break;
+
+      if (!lowAttempt.bytes || lowAttempt.bytes.length > ceiling) {
+        continue;
       }
+
+      // Fits at readable minQ! Check maxQ first, otherwise binary search upward for sharpest text.
+      const highAttempt = await renderPdfAt(pdf, s.scale, s.maxQ, ceiling);
+      if (highAttempt.bytes && highAttempt.bytes.length <= ceiling) {
+        return {
+          bytes: highAttempt.bytes,
+          pages,
+          strategy: `pdf-tier2-raster(${dpi}dpi, q${Math.round(s.maxQ * 100)})`,
+        };
+      }
+
+      let lo = s.minQ;
+      let hi = s.maxQ;
+      let chosenBytes = lowAttempt.bytes;
+      let chosenQ = s.minQ;
+
+      for (let iter = 0; iter < 5; iter++) {
+        if (hi - lo < 0.04) break;
+        const mid = (lo + hi) / 2;
+        const midAttempt = await renderPdfAt(pdf, s.scale, mid, ceiling);
+        if (midAttempt.bytes && midAttempt.bytes.length <= ceiling) {
+          lo = mid;
+          chosenQ = mid;
+          chosenBytes = midAttempt.bytes;
+        } else {
+          hi = mid;
+        }
+      }
+
+      return {
+        bytes: chosenBytes,
+        pages,
+        strategy: `pdf-tier2-raster(${dpi}dpi, q${Math.round(chosenQ * 100)})`,
+      };
     }
 
+    // Last-resort readable floor (never drop below ~52 DPI / q36 so text remains legible)
     if (!bestBytes) {
-      // Force one final render at lowest attempt without early abort so caller gets smallest possible output
-      const lowest = attempts[attempts.length - 1];
-      const { bytes } = await renderPdfAt(pdf, lowest.scale, lowest.quality, undefined);
+      const floorScale = 0.72;
+      const floorQ = 0.36;
+      const { bytes } = await renderPdfAt(pdf, floorScale, floorQ, undefined, (p, total) => {
+        onProgress?.(`Compressing full PDF page ${p}/${total} (52 dpi)...`, 92);
+      });
       if (!bytes) throw new Error('Rasterization produced no output.');
       bestBytes = bytes;
-      bestAttempt = lowest;
+      bestScale = floorScale;
+      bestQ = floorQ;
     }
 
     return {
       bytes: bestBytes,
       pages,
-      strategy: `pdf-tier2-raster(${Math.round(bestAttempt.scale * 72)}dpi, q${Math.round(bestAttempt.quality * 100)})`,
+      strategy: `pdf-tier2-raster(${Math.round(bestScale * 72)}dpi, q${Math.round(bestQ * 100)})`,
     };
   } finally {
     await pdf.destroy();
@@ -577,7 +688,7 @@ export async function compressPdf(
           metLimit: met,
           warning: met
             ? 'Pages were rasterized to meet the size limit (text is no longer selectable).'
-            : 'Rasterized at low resolution, but file is still above the required limit.',
+            : 'Reached minimum readable quality floor; file is still above the required limit.',
           bytes: t2.bytes,
         };
       }

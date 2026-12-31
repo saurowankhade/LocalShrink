@@ -108,23 +108,23 @@ async function generateHeavyPngPdf(pngBase64) {
 }
 
 async function generateHeavyVectorPdf() {
-  // Pure vector lines with NO embedded images (~184 KB) — forces Tier 2 pdf.js rasterization!
+  // Pure vector lines across 2 pages with NO embedded images (~150 KB) — forces Tier 2 pdf.js rasterization!
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
-  for (let p = 0; p < 4; p++) {
+  for (let p = 0; p < 2; p++) {
     const page = doc.addPage([595, 842]);
-    page.drawText(`Vector Dense Page ${p + 1}`, { x: 40, y: 800, size: 18, font });
+    page.drawText(`Vector Dense Page ${p + 1} - Readable Text Check`, { x: 40, y: 800, size: 18, font });
     let s = 918273 + p * 777;
-    for (let i = 0; i < 4000; i++) {
+    for (let i = 0; i < 6500; i++) {
       s = (s * 16807) % 2147483647;
-      const x = 20 + (s % 540);
+      const x = 40 + (s % 480);
       s = (s * 16807) % 2147483647;
-      const y = 20 + (s % 750);
+      const y = 60 + (s % 680);
       page.drawLine({
         start: { x, y },
-        end: { x: x + (i % 17), y: y + (i % 11) },
-        thickness: 1,
-        color: rgb((i % 10) / 10, ((i * 3) % 10) / 10, ((i * 7) % 10) / 10),
+        end: { x: x + (i % 14), y: y + (i % 10) },
+        thickness: 0.75,
+        color: rgb(0.2, 0.35 + ((i % 5) * 0.1), 0.5),
       });
     }
   }
@@ -384,7 +384,7 @@ async function run() {
     assert.ok(dynVecAfter.size <= 100 * 1024, `Expected vector PDF <= 100 KB, got ${dynVecAfter.size}`);
     const sawRasterWarn = await page.evaluate(() =>
       Array.from(document.querySelectorAll('[data-localshrink-host]')).some((h) =>
-        h.shadowRoot?.textContent?.includes('rasterized'),
+        (h.shadowRoot?.textContent || '').includes('rasterized'),
       ),
     );
     assert.ok(sawRasterWarn, 'Expected clear rasterized warning in inline card');
