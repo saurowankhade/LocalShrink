@@ -359,6 +359,50 @@ async function run() {
     assert.ok(imgToPdfAfter.size <= 200 * 1024, `Expected converted PDF <= 200 KB, got ${imgToPdfAfter.size}`);
     console.log(`PASS [Image -> PDF]: ${bigJpgBuf.length}B -> ${imgToPdfAfter.size}B (${imgToPdfAfter.name})`);
 
+    // 8c. Test PDF -> JPG auto-conversion + exact resize + [20 KB, 50 KB] range on photo field
+    await setInputFileFromBuffer(page, '#photo-input', 'passport_scan.pdf', 'application/pdf', scannedPdfBuf);
+    await waitForFileChangeEvent(page, 'photo-input', 5, 30000);
+    const pdfToJpgAfter = await readInputFileInfo(page, '#photo-input');
+    assert.equal(pdfToJpgAfter.type, 'image/jpeg', 'PDF in JPG-only field should convert to JPEG');
+    assert.ok(pdfToJpgAfter.name.endsWith('.jpg'), `Expected .jpg filename, got ${pdfToJpgAfter.name}`);
+    assert.equal(pdfToJpgAfter.width, 200, 'Expected exact width 200 after PDF -> JPG');
+    assert.equal(pdfToJpgAfter.height, 230, 'Expected exact height 230 after PDF -> JPG');
+    assert.ok(
+      pdfToJpgAfter.size >= 20 * 1024 && pdfToJpgAfter.size <= 50 * 1024,
+      `Expected PDF -> JPG in [20 KB, 50 KB], got ${pdfToJpgAfter.size}`,
+    );
+    console.log(
+      `PASS [PDF -> JPG + resize]: ${scannedPdfBuf.length}B -> ${pdfToJpgAfter.size}B (${pdfToJpgAfter.name}, ${pdfToJpgAfter.width}x${pdfToJpgAfter.height})`,
+    );
+
+    // 8d. Test multi-page PDF -> JPG converts page 1 and displays clear notice
+    const twoPageDoc = await PDFDocument.create();
+    const f2 = await twoPageDoc.embedFont(StandardFonts.Helvetica);
+    twoPageDoc.addPage([400, 460]).drawText('Page 1', { x: 40, y: 230, size: 24, font: f2 });
+    twoPageDoc.addPage([400, 460]).drawText('Page 2', { x: 40, y: 230, size: 24, font: f2 });
+    const twoPageBuf = Buffer.from(await twoPageDoc.save());
+    await setInputFileFromBuffer(page, '#photo-input', 'multi_page.pdf', 'application/pdf', twoPageBuf);
+    await waitForFileChangeEvent(page, 'photo-input', 6, 30000);
+    const mpAfter = await readInputFileInfo(page, '#photo-input');
+    assert.equal(mpAfter.type, 'image/jpeg');
+    assert.ok(mpAfter.size >= 20 * 1024 && mpAfter.size <= 50 * 1024, `Expected multi-page PDF->JPG in [20 KB, 50 KB], got ${mpAfter.size}`);
+    const sawPageNotice = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('[data-localshrink-host]')).some((h) =>
+        (h.shadowRoot?.textContent || '').includes('page 1 of 2'),
+      ),
+    );
+    assert.ok(sawPageNotice, 'Expected "page 1 of 2" notice for multi-page PDF -> JPG');
+    console.log(`PASS [Multi-page PDF -> JPG]: ${twoPageBuf.length}B -> ${mpAfter.size}B (page 1 notice shown)`);
+
+    // 8e. Test PNG -> PDF conversion on PDF-only field
+    await setInputFileFromBuffer(page, '#pdf-input', 'scan_card.png', 'image/png', pngBuf);
+    await waitForFileChangeEvent(page, 'pdf-input', 2, 30000);
+    const pngToPdfAfter = await readInputFileInfo(page, '#pdf-input');
+    assert.equal(pngToPdfAfter.type, 'application/pdf');
+    assert.ok(pngToPdfAfter.name.endsWith('.pdf'));
+    assert.ok(pngToPdfAfter.size <= 200 * 1024);
+    console.log(`PASS [PNG -> PDF]: ${pngBuf.length}B -> ${pngToPdfAfter.size}B (${pngToPdfAfter.name})`);
+
     // 9. Test NO-LIMIT input passes straight through untouched
     await setInputFileFromBuffer(page, '#nolimit-input', 'big_optional.jpg', 'image/jpeg', bigJpgBuf);
     await waitForFileChangeEvent(page, 'nolimit-input', 0);

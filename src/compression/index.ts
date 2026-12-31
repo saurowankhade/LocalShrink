@@ -3,6 +3,7 @@ import { isImageMime, isPdfMime } from '../shared/evaluator';
 import { compressImage } from './imageCompressor';
 import { compressPdf } from './pdfCompressor';
 import { convertImageToPdf } from './imageToPdf';
+import { convertPdfToImage } from './pdfToImage';
 
 export async function compressFileBytes(
   inputBytes: Uint8Array,
@@ -14,6 +15,13 @@ export async function compressFileBytes(
   },
 ): Promise<CompressionResult> {
   if (isPdfMime(meta.mime)) {
+    if (
+      options.targetMime === 'image/jpeg' ||
+      options.targetMime === 'image/png' ||
+      options.targetMime === 'image/webp'
+    ) {
+      return convertPdfToImage(inputBytes, meta, options, config?.pdfWorkerSrc, config?.onProgress);
+    }
     return compressPdf(inputBytes, meta, options, config?.pdfWorkerSrc, config?.onProgress);
   }
   if (isImageMime(meta.mime)) {

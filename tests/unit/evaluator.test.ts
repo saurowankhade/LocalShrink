@@ -120,6 +120,45 @@ describe('evaluateFile', () => {
     expect(res.reasons.join(' ')).toContain('PDF');
   });
 
+  it('converts PDF into image when input only accepts image formats', () => {
+    const jpgOnly: FileConstraint = {
+      source: 'dom',
+      confidence: 'high',
+      minBytes: 20 * 1024,
+      maxBytes: 50 * 1024,
+      exactWidth: 200,
+      exactHeight: 230,
+      allowedTypes: ['image/jpeg'],
+    };
+    const r1 = evaluateFile({ name: 'photo.pdf', type: 'application/pdf', size: 40 * 1024 }, jpgOnly);
+    expect(r1.action).toBe('compress');
+    expect(r1.targetMime).toBe('image/jpeg');
+
+    const pngOnly: FileConstraint = {
+      source: 'dom',
+      confidence: 'high',
+      maxBytes: 100 * 1024,
+      allowedTypes: ['image/png'],
+    };
+    expect(evaluateFile({ name: 'doc.pdf', type: 'application/pdf', size: 50 * 1024 }, pngOnly).targetMime).toBe('image/png');
+
+    const webpOnly: FileConstraint = {
+      source: 'dom',
+      confidence: 'high',
+      maxBytes: 100 * 1024,
+      allowedTypes: ['image/webp'],
+    };
+    expect(evaluateFile({ name: 'doc.pdf', type: 'application/pdf', size: 50 * 1024 }, webpOnly).targetMime).toBe('image/webp');
+
+    const anyImg: FileConstraint = {
+      source: 'dom',
+      confidence: 'high',
+      maxBytes: 100 * 1024,
+      allowedTypes: ['image/*'],
+    };
+    expect(evaluateFile({ name: 'doc.pdf', type: 'application/pdf', size: 50 * 1024 }, anyImg).targetMime).toBe('image/jpeg');
+  });
+
   it('marks unconvertible mismatched formats as unsupported', () => {
     const c: FileConstraint = {
       source: 'dom',

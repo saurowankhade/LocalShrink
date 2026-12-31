@@ -333,24 +333,39 @@ async function processSelectedFiles(
       }
       replaceInputFiles(input, nextFiles);
       const summary = formatSuccessSummary(totalOrig, totalOut);
+      const firstInMime = files[0] ? normalizeMime(files[0]) : '';
       const extraMeta =
-        firstOut && firstOut.type === 'application/pdf' && files[0]?.type.startsWith('image/')
+        firstOut && firstOut.type === 'application/pdf' && firstInMime.startsWith('image/')
           ? 'Converted image -> PDF locally.'
-          : anyBoosted
-            ? 'Adjusted locally to meet the required size range.'
-            : 'Ready to upload (processed 100% locally).';
+          : firstOut && firstOut.type.startsWith('image/') && firstInMime === 'application/pdf'
+            ? `Converted PDF -> ${firstOut.type.replace('image/', '').toUpperCase()} locally.`
+            : anyBoosted
+              ? 'Adjusted locally to meet the required size range.'
+              : 'Ready to upload (processed 100% locally).';
       entry.lastFile = {
         name: firstOut?.name || files[0].name,
         originalSize: totalOrig,
         compressedSize: totalOut,
-        status: anyBoosted
-          ? `Increased size (${formatBytes(totalOut)})`
-          : `Compressed ${formatSavings(totalOrig, totalOut)}`,
+        status:
+          firstOut && firstOut.type === 'application/pdf' && firstInMime.startsWith('image/')
+            ? `Converted -> PDF (${formatBytes(totalOut)})`
+            : firstOut && firstOut.type.startsWith('image/') && firstInMime === 'application/pdf'
+              ? `Converted -> ${firstOut.type.replace('image/', '').toUpperCase()} (${formatBytes(totalOut)})`
+              : anyBoosted
+                ? `Increased size (${formatBytes(totalOut)})`
+                : `Compressed ${formatSavings(totalOrig, totalOut)}`,
       };
       entry.overlay.update({
         tone: 'success',
         constraint: entry.constraint,
-        title: anyBoosted ? `Adjusted size · ${summary}` : `Compressed · ${summary}`,
+        title:
+          firstOut &&
+          firstInMime !== firstOut.type &&
+          (firstOut.type === 'application/pdf' || firstInMime === 'application/pdf')
+            ? `Converted · ${summary}`
+            : anyBoosted
+              ? `Adjusted size · ${summary}`
+              : `Compressed · ${summary}`,
         detail: extraMeta,
         warning: warnings.length > 0 ? warnings.join(' ') : undefined,
         previewUrl: entry.previewUrl,

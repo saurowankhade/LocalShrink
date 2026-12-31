@@ -60,7 +60,7 @@ function pickConversionMime(
   currentMime: string,
   allowedTypes?: string[],
 ): 'image/jpeg' | 'image/png' | 'image/webp' | undefined {
-  if (!isImageMime(currentMime)) return undefined;
+  if (!isImageMime(currentMime) && !isPdfMime(currentMime)) return undefined;
   if (!allowedTypes || allowedTypes.length === 0) return undefined;
   if (allowedTypes.includes('image/jpeg')) return 'image/jpeg';
   if (allowedTypes.includes('image/webp')) return 'image/webp';
@@ -114,6 +114,19 @@ export function evaluateFile(file: FileLike, constraint: FileConstraint): Evalua
       } else if (constraint.allowedTypes?.includes('application/pdf')) {
         targetMime = 'application/pdf';
         reasons.push(`format (${mime.replace('image/', '').toUpperCase()} → PDF)`);
+      } else {
+        return {
+          action: 'unsupported',
+          reasons: [`Expected ${constraint.allowedExtensions?.join('/') || constraint.allowedTypes?.join(', ')}`],
+          needsResize: false,
+          message: `File type ${mime} isn't accepted here and can't be auto-converted.`,
+        };
+      }
+    } else if (isPdfMime(mime)) {
+      const converted = pickConversionMime(mime, constraint.allowedTypes);
+      if (converted) {
+        targetMime = converted;
+        reasons.push(`format (PDF -> ${converted.replace('image/', '').toUpperCase()})`);
       } else {
         return {
           action: 'unsupported',
